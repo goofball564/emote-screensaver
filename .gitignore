@@ -15,3 +15,6 @@ compile_commands.json
 # Emote images are third-party content: never commit anything in assets/
 assets/*
 !assets/.gitkeep
+
+wrangler.jsonc
+.wrangler/
