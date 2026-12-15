@@ -122,10 +122,15 @@ endif()
 # --- Tests ------------------------------------------------------------------
 
 enable_testing()
-foreach(name bbox color config dirlist emotes physics playlist)
+foreach(name app bbox color config dirlist emotes physics playlist)
   add_executable(test_${name} tests/test_${name}.c)
   target_link_libraries(test_${name} PRIVATE emote_core)
   emote_warnings(test_${name})
+  if(EMSCRIPTEN)
+    # Run under node (CMAKE_CROSSCOMPILING_EMULATOR) with the real file system
+    # for the tmp_* files, and pass main's return value on as the exit code.
+    target_link_options(test_${name} PRIVATE -sNODERAWFS=1 -sEXIT_RUNTIME=1 -sENVIRONMENT=node)
+  endif()
   add_test(NAME ${name} COMMAND test_${name})
   set_tests_properties(${name} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
