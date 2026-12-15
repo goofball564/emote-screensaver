@@ -1,5 +1,6 @@
-/* OpenGL 3.3 core drawing: flat background + one hard-edged silhouette.
- * Requires a current GL context with glad loaded. */
+/* OpenGL 3.3 core (desktop) / WebGL2 (web) drawing: flat background + one
+ * hard-edged silhouette. Requires a current context (and glad loaded on the
+ * desktop). */
 #ifndef EMOTE_RENDER_H
 #define EMOTE_RENDER_H
 
