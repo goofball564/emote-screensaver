@@ -48,6 +48,7 @@ endfunction()
 
 # Everything testable: no GL, no GLFW.
 add_library(emote_core STATIC
+  src/app.c
   src/bbox.c
   src/color.c
   src/config.c

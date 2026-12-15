@@ -187,11 +187,16 @@ int render_upload_emotes(Renderer *r, const EmoteSet *set, char *err, size_t err
     return 0;
 }
 
-void render_frame(const Renderer *r, int fb_w, int fb_h, Rgb8 bg, int index, int x, int y, int w,
-                  int h, Rgb8 color, float threshold) {
+void render_frame(const Renderer *r, int fb_w, int fb_h, Rgb8 bg, int transparent, int index, int x,
+                  int y, int w, int h, Rgb8 color, float threshold) {
     glViewport(0, 0, fb_w, fb_h);
-    /* byte/255 converts back to exactly byte in an 8-bit unorm framebuffer. */
-    glClearColor(bg.r / 255.0f, bg.g / 255.0f, bg.b / 255.0f, 1.0f);
+    if (transparent) {
+        /* Web only: fully transparent; the sprite is still written at alpha 1. */
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    } else {
+        /* byte/255 converts back to exactly byte in an 8-bit unorm framebuffer. */
+        glClearColor(bg.r / 255.0f, bg.g / 255.0f, bg.b / 255.0f, 1.0f);
+    }
     glClear(GL_COLOR_BUFFER_BIT);
 
     if (index < 0 || index >= r->texture_count) {
