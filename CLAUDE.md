@@ -1,7 +1,8 @@
 # CLAUDE.md
 
 C11 + GLFW 3.4 + OpenGL 3.3 core program that shows a bouncing, single-color emote silhouette
-over a flat background, for chroma keying in OBS. See README.md for user-facing behavior.
+over a flat background, for chroma keying in OBS. The same code also builds with Emscripten into a
+WebAssembly + WebGL2 page for an OBS Browser Source. See README.md for user-facing behavior.
 
 ## Non-negotiable rendering rules (keying safety)
 
@@ -22,18 +23,41 @@ The window hints in `main.c` (`create_window`) and the `glDisable` calls in `ren
 this. Don't remove them. When verifying a change, read back pixels from a screenshot and check
 that only two distinct colors exist (see "Manual check").
 
+### Web build (same rules, plus these)
+
+5. The WebGL2 context (`create_context` in `main_web.c`) is requested with `antialias`, `depth`,
+   `stencil` and `preserveDrawingBuffer` off and `alpha` off in opaque mode. Keep it that way.
+   `GL_MULTISAMPLE` and `GL_FRAMEBUFFER_SRGB` don't exist in WebGL2, so their `glDisable` calls
+   sit behind `#ifndef __EMSCRIPTEN__`. Keep them for the desktop.
+6. **Every canvas pixel is one device pixel.** `web/shell.html` sizes the canvas backing store from
+   `ResizeObserver` `devicePixelContentBoxSize` (fallback: round(CSS size × DPR)). The size is
+   applied at the start of the next frame (`emote_web_resize`), so the canvas is never cleared
+   after a frame was drawn. No CSS transforms. The page has no margins or scrollbars, and its
+   background is the key color.
+7. **Transparent mode is the one exception to rule 1** (`background=transparent`, web only:
+   `Config.background_transparent`). There the context has `alpha: true,
+   premultipliedAlpha: true`, the clear color is (0,0,0,0) and the page background is
+   transparent. Every pixel is either fully transparent or exactly the sprite color at alpha 1.
+   On the desktop, `transparent` is a configuration error.
+
 ## Layout
 
-- `src/` — `emote_core` (static library, **no GL/GLFW includes**, unit-tested): `config`,
-  `physics`, `bbox`, `color`, `playlist`, `dirlist`, `emotes`, `rng`. GL/GLFW code lives only in
-  `main.c` and `render.c`.
+- `src/` — `emote_core` (static library, **no GL/GLFW/HTML5 includes**, unit-tested): `app`
+  (per-frame logic shared by desktop and web), `config`, `physics`, `bbox`, `color`, `playlist`,
+  `dirlist`, `emotes`, `rng`. Platform code lives only in `main.c` (desktop, GLFW),
+  `main_web.c` (web, Emscripten `html5.h`) and `render.c` (GL 3.3 core / WebGL2, selected with
+  `#ifdef __EMSCRIPTEN__`). Both entry points call `app_frame` and `app_sprite_rect`. Don't copy
+  frame logic into them.
+- `web/shell.html` — the page around the canvas: query → `argv` pairs (parsed in C by
+  `config_load_pairs`), canvas sizing, the error element. Keep page JS here. `main_web.c` has
+  only the thin `EM_JS` calls into it.
 - `tests/test_<module>.c` — one CTest executable per module. They use the `CHECK*` macros in
   `tests/test_util.h`, not `assert` (which `NDEBUG` disables in Release builds, i.e. in CI).
   `tests/test_fs.h` has temp-file helpers. Tests run in the build dir and create `tmp_*` files
   there.
-- `third_party/` — vendored glad (generated, GL 3.3 core, no extensions) and stb_image (pinned
-  commit). Don't edit these; regenerate/re-download (see the README in each folder). They're
-  excluded from clang-format and compiled without our warning flags.
+- `third_party/` — vendored glad (generated, GL 3.3 core, no extensions; not compiled for the
+  web) and stb_image (pinned commit). Don't edit these; regenerate/re-download (see the README in
+  each folder). They're excluded from clang-format and compiled without our warning flags.
 - `assets/` — user emotes, git-ignored except `.gitkeep`. **Never commit images there** (the repo
   is public and emotes are third-party content).
 
@@ -49,10 +73,22 @@ clang-format -i src/*.[ch] tests/*.[ch] # format (CI pins clang-format 23.1.5)
 
 On multi-config generators (MSVC), add `--config Release` to the build and `-C Release` to ctest.
 
+Web build (emsdk 7.0.5 activated, as in CI):
+
+```sh
+emcmake cmake -S . -B build-web -DEMOTE_WERROR=ON   # add -DEMOTE_WEB_ASSETS_DIR=<dir> for test PNGs
+cmake --build build-web                             # -> build-web/index.{html,js,wasm,data}
+ctest --test-dir build-web --output-on-failure      # unit tests under node (NODERAWFS)
+python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web
+```
+
+Tests that differ by platform use `#ifdef __EMSCRIPTEN__` (e.g. `background = transparent`).
+
 ## Conventions
 
 - C11, no extensions (`CMAKE_C_EXTENSIONS OFF`). POSIX functions need `_POSIX_C_SOURCE` defined at
-  the top of the file (see `dirlist.c`). Platform code goes behind `#ifdef _WIN32`.
+  the top of the file (see `dirlist.c`). Platform code goes behind `#ifdef _WIN32` or
+  `#ifdef __EMSCRIPTEN__`.
 - Warning-clean at `-Wall -Wextra` (GCC/Clang) and `/W4` (MSVC). Use explicit casts for
   int/size_t/double/float conversions, since MSVC `/W4` warns about implicit narrowing.
 - **No new dependencies** without asking the project owner. Small utilities (parsers, shims) are
@@ -79,3 +115,10 @@ DISPLAY=:99 xdotool key --window <id> n       # next emote; Escape quits
 ```
 
 Generate test PNGs in a temp folder, never in `assets/`.
+
+Web: build with `-DEMOTE_WEB_ASSETS_DIR=<temp folder>`, serve over HTTP, and screenshot in headless
+Chrome at several devicePixelRatio values. Use `--force-device-scale-factor`, **not** CDP
+`deviceScaleFactor` emulation, because emulation doesn't change `devicePixelContentBoxSize` and
+hides 1:1 errors. Check that the screenshot has exactly two colors and that its size equals
+`canvas.width × canvas.height`. For `?background=transparent`, every pixel must be alpha 0 or the
+sprite color at alpha 255.
