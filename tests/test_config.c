@@ -210,6 +210,130 @@ static void test_ini_errors(void) {
     remove(INI);
 }
 
+static void test_transparent(void) {
+    Config c;
+    char err[512];
+    char *a1[] = {"prog", "--background", "transparent"};
+    char *a2[] = {"prog", "--background=TransParent", "--width", "800"};
+    CHECK_INT_EQ(fs_write_text(INI, "background = transparent\n"), 0);
+    char *a3[] = {"prog"};
+#ifdef __EMSCRIPTEN__
+    /* Web build: accepted in any case; the color itself is left alone. */
+    CHECK_INT_EQ(load(&c, ARGC(a1), a1, NULL, err), CONFIG_OK);
+    CHECK_INT_EQ(c.background_transparent, 1);
+    CHECK(c.background.r == 0x80 && c.background.g == 0x80 && c.background.b == 0x80);
+    CHECK_INT_EQ(load(&c, ARGC(a2), a2, NULL, err), CONFIG_OK);
+    CHECK_INT_EQ(c.background_transparent, 1);
+    CHECK_INT_EQ(load(&c, ARGC(a3), a3, INI, err), CONFIG_OK);
+    CHECK_INT_EQ(c.background_transparent, 1);
+    /* A later color wins, and the other way round. */
+    char *a4[] = {"prog", "--background", "transparent", "--background", "#00FF00"};
+    CHECK_INT_EQ(load(&c, ARGC(a4), a4, NULL, err), CONFIG_OK);
+    CHECK_INT_EQ(c.background_transparent, 0);
+    CHECK(c.background.g == 0xff);
+    char *a5[] = {"prog", "--background", "#00FF00", "--background", "TRANSPARENT"};
+    CHECK_INT_EQ(load(&c, ARGC(a5), a5, NULL, err), CONFIG_OK);
+    CHECK_INT_EQ(c.background_transparent, 1);
+#else
+    /* Desktop: a configuration error (exit code 2) that says why. */
+    expect_flag_error(a1, ARGC(a1), "only supported in the web build");
+    expect_flag_error(a2, ARGC(a2), "TransParent");
+    CHECK_INT_EQ(load(&c, ARGC(a3), a3, INI, err), CONFIG_ERROR);
+    CHECK(strstr(err, INI ":1:") != NULL);
+    CHECK(strstr(err, "only supported in the web build") != NULL);
+#endif
+    /* Not a word that merely starts like it. */
+    char *a6[] = {"prog", "--background", "transparentx"};
+    expect_flag_error(a6, ARGC(a6), "transparentx");
+    char *a7[] = {"prog", "--background", "transp"};
+    expect_flag_error(a7, ARGC(a7), "transp");
+    config_defaults(&c);
+    CHECK_INT_EQ(c.background_transparent, 0);
+    remove(INI);
+}
+
+static int pairs(Config *c, char **kv, int count, char *err, FILE *warn) {
+    err[0] = '\0';
+    return config_load_pairs(c, count, kv, warn, err, 512);
+}
+
+static void expect_pairs_error(char **kv, int count, const char *needle) {
+    Config c;
+    char err[512];
+    CHECK(pairs(&c, kv, count, err, NULL) != 0);
+    if (strstr(err, needle) == NULL) {
+        fprintf(stderr, "  error message '%s' does not mention '%s'\n", err, needle);
+        test_failures++;
+    }
+}
+
+static void test_url_pairs(void) {
+    Config c;
+    char err[512];
+
+    /* No parameters: the defaults. */
+    CHECK_INT_EQ(pairs(&c, NULL, 0, err, NULL), 0);
+    CHECK_INT_EQ(c.sprite_size, 224);
+    CHECK(c.speed == 200.0);
+
+    char *kv[] = {"speed",           "150", "sprite_size",     "300",  "background", "#00ff00",
+                  "switch_interval", "5",   "alpha_threshold", "0.75", "speed",      "175"};
+    CHECK_INT_EQ(pairs(&c, kv, ARGC(kv) / 2, err, NULL), 0);
+    CHECK(c.speed == 175.0); /* last one wins */
+    CHECK_INT_EQ(c.sprite_size, 300);
+    CHECK(c.background.r == 0 && c.background.g == 0xff && c.background.b == 0);
+    CHECK(c.switch_interval == 5.0);
+    CHECK(c.alpha_threshold == 0.75);
+
+    /* No cross-field check: the viewport size is only known at run time. */
+    char *big[] = {"sprite_size", "5000"};
+    CHECK_INT_EQ(pairs(&c, big, 1, err, NULL), 0);
+
+    /* width/height: ignored, with a warning that names them. */
+    FILE *warn = fopen("tmp_config_warn.txt", "w+");
+    CHECK(warn != NULL);
+    if (warn != NULL) {
+        char *wh[] = {"width", "640", "height", "abc", "speed", "90"};
+        CHECK_INT_EQ(pairs(&c, wh, 3, err, warn), 0);
+        CHECK_INT_EQ(c.width, 1920);
+        CHECK_INT_EQ(c.height, 1080);
+        CHECK(c.speed == 90.0);
+        rewind(warn);
+        char text[1024];
+        size_t n = fread(text, 1, sizeof(text) - 1, warn);
+        text[n] = '\0';
+        fclose(warn);
+        CHECK(strstr(text, "warning: URL parameter 'width' is ignored") != NULL);
+        CHECK(strstr(text, "warning: URL parameter 'height' is ignored") != NULL);
+        remove("tmp_config_warn.txt");
+    }
+
+    char *e1[] = {"speed", "abc"};
+    expect_pairs_error(e1, 1, "URL parameter 'speed': invalid value for speed: 'abc'");
+    char *e2[] = {"foo", "1"};
+    expect_pairs_error(e2, 1, "unknown URL parameter 'foo'");
+    char *e3[] = {"assets_dir", "x"};
+    expect_pairs_error(e3, 1, "'assets_dir' is not available in the web build");
+    char *e4[] = {"config", "x.ini"};
+    expect_pairs_error(e4, 1, "'config' is not available in the web build");
+    char *e5[] = {"speed", "10", "sprite-size", "10"}; /* flag spelling is not a key */
+    expect_pairs_error(e5, 2, "'sprite-size'");
+    char *e6[] = {"speed", ""};
+    expect_pairs_error(e6, 1, "speed");
+    char *e7[] = {"background", "808080"};
+    expect_pairs_error(e7, 1, "background");
+    char *e8[] = {"help", ""};
+    expect_pairs_error(e8, 1, "unknown URL parameter 'help'");
+
+    char *t[] = {"background", "Transparent"};
+#ifdef __EMSCRIPTEN__
+    CHECK_INT_EQ(pairs(&c, t, 1, err, NULL), 0);
+    CHECK_INT_EQ(c.background_transparent, 1);
+#else
+    expect_pairs_error(t, 1, "only supported in the web build");
+#endif
+}
+
 static void test_hex(void) {
     Rgb8 c;
     CHECK_INT_EQ(config_parse_hex_color("#808080", &c), 0);
@@ -229,6 +353,8 @@ int main(void) {
     RUN(test_help);
     RUN(test_flag_errors);
     RUN(test_ini_errors);
+    RUN(test_transparent);
+    RUN(test_url_pairs);
     RUN(test_hex);
     return TEST_EXIT();
 }

@@ -1,5 +1,6 @@
-/* OpenGL 3.3 core drawing: flat background + one hard-edged silhouette.
- * Requires a current GL context with glad loaded. */
+/* OpenGL 3.3 core (desktop) / WebGL2 (web) drawing: flat background + one
+ * hard-edged silhouette. Requires a current context (and glad loaded on the
+ * desktop). */
 #ifndef EMOTE_RENDER_H
 #define EMOTE_RENDER_H
 
@@ -26,11 +27,11 @@ void render_check_framebuffer(FILE *warn);
 /* Upload each emote's alpha as a texture. 0 on success. */
 int render_upload_emotes(Renderer *r, const EmoteSet *set, char *err, size_t errlen);
 
-/* Clear to bg and draw emote `index` into the framebuffer-pixel rect
- * (x, y, w, h), top-left origin. Pixels with sampled alpha < threshold are
+/* Clear to bg (or, if transparent, to fully transparent: web only) and draw emote `index` into the
+ * framebuffer-pixel rect (x, y, w, h), top-left origin. Pixels with sampled alpha < threshold are
  * discarded; all others get exactly `color`. */
-void render_frame(const Renderer *r, int fb_w, int fb_h, Rgb8 bg, int index, int x, int y, int w,
-                  int h, Rgb8 color, float threshold);
+void render_frame(const Renderer *r, int fb_w, int fb_h, Rgb8 bg, int transparent, int index, int x,
+                  int y, int w, int h, Rgb8 color, float threshold);
 
 void render_shutdown(Renderer *r);
 

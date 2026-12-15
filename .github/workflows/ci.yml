@@ -34,6 +34,36 @@ jobs:
       - name: Test
         run: ctest --test-dir build -C Release --output-on-failure
 
+  web:
+    name: Web build and test (emsdk ${{ matrix.emsdk }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        emsdk: ["7.0.5"] # pinned; bump deliberately
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install emsdk
+        run: |
+          git clone --depth 1 --branch ${{ matrix.emsdk }} https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install ${{ matrix.emsdk }}
+          "$RUNNER_TEMP/emsdk/emsdk" activate ${{ matrix.emsdk }}
+
+      - name: Configure
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcmake cmake -S . -B build-web -DEMOTE_WERROR=ON
+
+      - name: Build
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          cmake --build build-web --parallel
+
+      - name: Test (node)
+        run: |
+          source "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          ctest --test-dir build-web --output-on-failure
+
   format:
     name: clang-format
     runs-on: ubuntu-latest

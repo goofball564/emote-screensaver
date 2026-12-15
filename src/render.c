@@ -1,13 +1,28 @@
 #include "render.h"
 
+#ifdef __EMSCRIPTEN__
+#include <GLES3/gl3.h>
+#else
 #include <glad/gl.h>
+#endif
 #include <stdarg.h>
 #include <stdlib.h>
 
+/* The same shader logic on both platforms; only the header differs:
+ * GLSL 3.30 core on desktop, GLSL ES 3.00 (WebGL2) with explicit precision on
+ * the web. highp keeps pixel positions and the threshold compare exact. */
+#ifdef __EMSCRIPTEN__
+static const char *SHADER_HEADER = "#version 300 es\n"
+                                   "precision highp float;\n"
+                                   "precision highp int;\n"
+                                   "precision highp sampler2D;\n";
+#else
+static const char *SHADER_HEADER = "#version 330 core\n";
+#endif
+
 /* Vertices are a unit quad; u_rect places it in framebuffer pixels with a
  * top-left origin. uv (0,0) is the image's top-left texel row. */
-static const char *VERTEX_SHADER = "#version 330 core\n"
-                                   "layout(location = 0) in vec2 a_pos;\n"
+static const char *VERTEX_SHADER = "layout(location = 0) in vec2 a_pos;\n"
                                    "uniform vec4 u_rect; // x, y, w, h in framebuffer pixels\n"
                                    "uniform vec2 u_fb;   // framebuffer size in pixels\n"
                                    "out vec2 v_uv;\n"
@@ -22,8 +37,7 @@ static const char *VERTEX_SHADER = "#version 330 core\n"
 /* Hard edge: linearly filtered alpha, thresholded. Every fragment is either
  * discarded (background stays exact) or written as the exact sprite color,
  * with alpha 1 so the window never turns translucent. Blending is off. */
-static const char *FRAGMENT_SHADER = "#version 330 core\n"
-                                     "in vec2 v_uv;\n"
+static const char *FRAGMENT_SHADER = "in vec2 v_uv;\n"
                                      "uniform sampler2D u_mask;\n"
                                      "uniform float u_threshold;\n"
                                      "uniform vec3 u_color;\n"
@@ -47,7 +61,8 @@ static void set_err(char *err, size_t errlen, const char *fmt, ...) {
 
 static GLuint compile(GLenum type, const char *src, char *err, size_t errlen) {
     GLuint s = glCreateShader(type);
-    glShaderSource(s, 1, &src, NULL);
+    const char *parts[2] = {SHADER_HEADER, src};
+    glShaderSource(s, 2, parts, NULL);
     glCompileShader(s);
     GLint ok = 0;
     glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
@@ -71,9 +86,15 @@ int render_init(Renderer *r, char *err, size_t errlen) {
      * shift the background value. */
     glDisable(GL_BLEND);
     glDisable(GL_DITHER); /* enabled by default in GL */
+#ifndef __EMSCRIPTEN__
+    /* Not in WebGL2: there, the context is created with antialias: false and
+     * the default framebuffer is never sRGB. */
     glDisable(GL_MULTISAMPLE);
+#endif
     glDisable(GL_SAMPLE_ALPHA_TO_COVERAGE);
+#ifndef __EMSCRIPTEN__
     glDisable(GL_FRAMEBUFFER_SRGB);
+#endif
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
     glDisable(GL_SCISSOR_TEST);
@@ -125,15 +146,22 @@ int render_init(Renderer *r, char *err, size_t errlen) {
     return 0;
 }
 
+/* The default framebuffer's color buffer: GLES/WebGL2 only name GL_BACK. */
+#ifdef __EMSCRIPTEN__
+#define DEFAULT_COLOR_BUFFER GL_BACK
+#else
+#define DEFAULT_COLOR_BUFFER GL_BACK_LEFT
+#endif
+
 void render_check_framebuffer(FILE *warn) {
     while (glGetError() != GL_NO_ERROR) {
     }
     GLint red = 0, green = 0, blue = 0;
-    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_BACK_LEFT,
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, DEFAULT_COLOR_BUFFER,
                                           GL_FRAMEBUFFER_ATTACHMENT_RED_SIZE, &red);
-    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_BACK_LEFT,
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, DEFAULT_COLOR_BUFFER,
                                           GL_FRAMEBUFFER_ATTACHMENT_GREEN_SIZE, &green);
-    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, GL_BACK_LEFT,
+    glGetFramebufferAttachmentParameteriv(GL_FRAMEBUFFER, DEFAULT_COLOR_BUFFER,
                                           GL_FRAMEBUFFER_ATTACHMENT_BLUE_SIZE, &blue);
     if (glGetError() == GL_NO_ERROR && (red < 8 || green < 8 || blue < 8)) {
         fprintf(warn, "warning: framebuffer has %d/%d/%d color bits; colors may not be exact\n",
@@ -187,11 +215,16 @@ int render_upload_emotes(Renderer *r, const EmoteSet *set, char *err, size_t err
     return 0;
 }
 
-void render_frame(const Renderer *r, int fb_w, int fb_h, Rgb8 bg, int index, int x, int y, int w,
-                  int h, Rgb8 color, float threshold) {
+void render_frame(const Renderer *r, int fb_w, int fb_h, Rgb8 bg, int transparent, int index, int x,
+                  int y, int w, int h, Rgb8 color, float threshold) {
     glViewport(0, 0, fb_w, fb_h);
-    /* byte/255 converts back to exactly byte in an 8-bit unorm framebuffer. */
-    glClearColor(bg.r / 255.0f, bg.g / 255.0f, bg.b / 255.0f, 1.0f);
+    if (transparent) {
+        /* Web only: fully transparent; the sprite is still written at alpha 1. */
+        glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+    } else {
+        /* byte/255 converts back to exactly byte in an 8-bit unorm framebuffer. */
+        glClearColor(bg.r / 255.0f, bg.g / 255.0f, bg.b / 255.0f, 1.0f);
+    }
     glClear(GL_COLOR_BUFFER_BIT);
 
     if (index < 0 || index >= r->texture_count) {

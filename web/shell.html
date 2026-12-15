@@ -1,0 +1,154 @@
+<!doctype html>
+<!-- emote-screensaver web page (Emscripten shell). Keying safety: the canvas
+     covers the whole viewport, its backing store is exactly its displayed
+     size in device pixels (see the ResizeObserver below), and the page
+     background is set by the program to the key color (or transparent). -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>emote-screensaver</title>
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    /* Set to the key color (or kept transparent) once the settings are read. */
+    background: transparent;
+  }
+  #canvas {
+    position: fixed;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    border: 0;
+    margin: 0;
+    padding: 0;
+    outline: none;
+    /* Only matters for a frame while a resize is applied: no smoothing. */
+    image-rendering: pixelated;
+  }
+  #error {
+    position: fixed;
+    left: 0;
+    top: 0;
+    z-index: 1;
+    box-sizing: border-box;
+    max-width: 100%;
+    margin: 0;
+    padding: 12px 16px;
+    white-space: pre-wrap;
+    font: 16px/1.4 system-ui, sans-serif;
+    color: #fff;
+    background: #000;
+  }
+  #error[hidden] {
+    display: none;
+  }
+</style>
+</head>
+<body>
+<canvas id="canvas" oncontextmenu="event.preventDefault()"></canvas>
+<pre id="error" role="alert" hidden></pre>
+<script>
+  'use strict';
+
+  /* Called from src/main_web.c. */
+  var emoteUi = {
+    showError: function (text) {
+      var el = document.getElementById('error');
+      el.textContent = text;
+      el.hidden = false;
+    },
+    hideError: function () {
+      document.getElementById('error').hidden = true;
+    },
+    setBackground: function (css) {
+      document.documentElement.style.background = css;
+      document.body.style.background = css;
+    },
+  };
+
+  /* URL query -> argv as key/value pairs (already decoded), parsed and
+   * validated in C by config_load_pairs. */
+  function queryArguments() {
+    var args = [];
+    new URLSearchParams(window.location.search).forEach(function (value, key) {
+      args.push(key, value);
+    });
+    return args;
+  }
+
+  /* Keep the canvas backing store at exactly its displayed size in device
+   * pixels, so every canvas pixel is one screen pixel. devicePixelContentBoxSize
+   * is exact even at fractional devicePixelRatio; elsewhere, round CSS size x
+   * DPR. The C side applies the size at the start of its next frame. */
+  function observeCanvasSize() {
+    var canvas = document.getElementById('canvas');
+    function report(fbW, fbH, cssW, cssH) {
+      Module._emote_web_resize(fbW, fbH, cssW, cssH);
+    }
+    function reportFromLayout() {
+      var r = canvas.getBoundingClientRect();
+      var dpr = window.devicePixelRatio || 1;
+      report(Math.round(r.width * dpr), Math.round(r.height * dpr), r.width, r.height);
+    }
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', reportFromLayout);
+      reportFromLayout();
+      return;
+    }
+    var exact = false;
+    var observer = new ResizeObserver(function (entries) {
+      entries.forEach(function (entry) {
+        var css = entry.contentRect;
+        var dev = entry.devicePixelContentBoxSize && entry.devicePixelContentBoxSize[0];
+        if (dev) {
+          report(dev.inlineSize, dev.blockSize, css.width, css.height);
+        } else {
+          var dpr = window.devicePixelRatio || 1;
+          report(Math.round(css.width * dpr), Math.round(css.height * dpr), css.width, css.height);
+        }
+      });
+    });
+    try {
+      observer.observe(canvas, { box: 'device-pixel-content-box' });
+      exact = true;
+    } catch (e) {
+      observer.observe(canvas);
+    }
+    if (!exact) {
+      /* A zoom or monitor change alters the DPR but not the CSS size, so the
+       * observer would not fire: watch the DPR as well. */
+      (function watchDpr() {
+        var mq = window.matchMedia('(resolution: ' + window.devicePixelRatio + 'dppx)');
+        mq.addEventListener('change', function () {
+          reportFromLayout();
+          watchDpr();
+        }, { once: true });
+      })();
+    }
+  }
+
+  var Module = {
+    arguments: queryArguments(),
+    print: function (text) {
+      console.log(text);
+    },
+    printErr: function (text) {
+      (text.indexOf('warning:') === 0 ? console.warn : console.error)(text);
+    },
+    onRuntimeInitialized: observeCanvasSize,
+    onAbort: function (what) {
+      emoteUi.showError('emote-screensaver: error: ' + what +
+                        '\nServe this folder over HTTP (see the README); file:// does not work.');
+    },
+  };
+</script>
+{{{ SCRIPT }}}
+</body>
+</html>
