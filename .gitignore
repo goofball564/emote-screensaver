@@ -1,0 +1,17 @@
+# Build output
+build/
+build-*/
+out/
+cmake-build-*/
+.vs/
+.vscode/
+.idea/
+.cache/
+compile_commands.json
+
+# Local config
+/emote-screensaver.ini
+
+# Emote images are third-party content: never commit anything in assets/
+assets/*
+!assets/.gitkeep
