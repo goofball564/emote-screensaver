@@ -10,7 +10,13 @@
 #define DIMENSION_MAX 16384
 #define CONFIG_FILE_MAX (1024 * 1024)
 
-typedef enum KeyType { KEY_INT, KEY_POSITIVE_DOUBLE, KEY_THRESHOLD, KEY_COLOR, KEY_PATH } KeyType;
+typedef enum KeyType {
+    KEY_INT,
+    KEY_POSITIVE_DOUBLE,
+    KEY_THRESHOLD,
+    KEY_BACKGROUND,
+    KEY_PATH
+} KeyType;
 
 typedef struct KeyInfo {
     const char *key; /* INI key; the flag is "--" + key with '_' -> '-' */
@@ -26,7 +32,8 @@ static const KeyInfo KEYS[] = {
     {"speed", KEY_POSITIVE_DOUBLE, offsetof(Config, speed), "diagonal speed in pixels/second"},
     {"switch_interval", KEY_POSITIVE_DOUBLE, offsetof(Config, switch_interval),
      "seconds between emote switches"},
-    {"background", KEY_COLOR, offsetof(Config, background), "background (key) color, #RRGGBB"},
+    {"background", KEY_BACKGROUND, offsetof(Config, background),
+     "background (key) color, #RRGGBB, or 'transparent' (web build only)"},
     {"alpha_threshold", KEY_THRESHOLD, offsetof(Config, alpha_threshold),
      "alpha cutoff for the silhouette, in (0, 1]"},
     {"assets_dir", KEY_PATH, offsetof(Config, assets_dir),
@@ -116,6 +123,18 @@ static int parse_double(const char *s, double *out) {
     return 0;
 }
 
+/* ASCII-only, like the rest of the parser (strcasecmp is POSIX, not C11). */
+static int equals_ignore_case(const char *a, const char *b) {
+    while (*a != '\0' && *b != '\0') {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) {
+            return 0;
+        }
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
 static const KeyInfo *find_key(const char *key) {
     for (size_t i = 0; i < KEY_COUNT; i++) {
         if (strcmp(KEYS[i].key, key) == 0) {
@@ -180,7 +199,18 @@ static int apply(Config *cfg, const KeyInfo *info, const char *value, char *err,
         *(double *)(base + info->offset) = v;
         return 0;
     }
-    case KEY_COLOR: {
+    case KEY_BACKGROUND: {
+        if (equals_ignore_case(value, "transparent")) {
+#ifdef __EMSCRIPTEN__
+            cfg->background_transparent = 1;
+            return 0;
+#else
+            set_err(err, errlen,
+                    "invalid value for %s: '%s' (transparent is only supported in the web build)",
+                    info->key, value);
+            return -1;
+#endif
+        }
         Rgb8 c;
         if (config_parse_hex_color(value, &c) != 0) {
             set_err(err, errlen, "invalid value for %s: '%s' (must be a hex color like #808080)",
@@ -188,6 +218,7 @@ static int apply(Config *cfg, const KeyInfo *info, const char *value, char *err,
             return -1;
         }
         *(Rgb8 *)(base + info->offset) = c;
+        cfg->background_transparent = 0;
         return 0;
     }
     case KEY_PATH: {
@@ -433,6 +464,41 @@ ConfigStatus config_load(Config *cfg, int argc, char **argv, const char *default
     return CONFIG_OK;
 }
 
+int config_load_pairs(Config *cfg, int count, char **kv, FILE *warn, char *err, size_t errlen) {
+    config_defaults(cfg);
+    for (int i = 0; i < count; i++) {
+        const char *key = kv[2 * i];
+        const char *value = kv[2 * i + 1];
+        if (strcmp(key, "width") == 0 || strcmp(key, "height") == 0) {
+            if (warn != NULL) {
+                fprintf(warn,
+                        "warning: URL parameter '%s' is ignored on the web (the page fills the "
+                        "viewport)\n",
+                        key);
+            }
+            continue;
+        }
+        if (strcmp(key, "assets_dir") == 0 || strcmp(key, "config") == 0) {
+            set_err(err, errlen,
+                    "URL parameter '%s' is not available in the web build (emotes are baked in "
+                    "at build time)",
+                    key);
+            return -1;
+        }
+        const KeyInfo *info = find_key(key);
+        if (info == NULL) {
+            set_err(err, errlen, "unknown URL parameter '%s'", key);
+            return -1;
+        }
+        char msg[512];
+        if (apply(cfg, info, value, msg, sizeof(msg)) != 0) {
+            set_err(err, errlen, "URL parameter '%s': %s", key, msg);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 static void print_default(FILE *out, const Config *d, const KeyInfo *info) {
     const char *base = (const char *)d;
     switch (info->type) {
@@ -443,7 +509,7 @@ static void print_default(FILE *out, const Config *d, const KeyInfo *info) {
     case KEY_THRESHOLD:
         fprintf(out, "%g", *(const double *)(base + info->offset));
         break;
-    case KEY_COLOR: {
+    case KEY_BACKGROUND: {
         const Rgb8 *c = (const Rgb8 *)(base + info->offset);
         fprintf(out, "#%02X%02X%02X", c->r, c->g, c->b);
         break;

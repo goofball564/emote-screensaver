@@ -20,6 +20,8 @@ typedef struct Config {
     double speed;           /* diagonal speed, window coordinates per second */
     double switch_interval; /* seconds between emote switches */
     Rgb8 background;        /* exact background color (the chroma key) */
+    /* Web build only: background = transparent (then `background` is unused). */
+    int background_transparent;
     double alpha_threshold; /* alpha >= threshold is drawn, in (0, 1] */
     char assets_dir[CONFIG_PATH_MAX];
 } Config;
@@ -47,6 +49,14 @@ int config_validate(const Config *cfg, char *err, size_t errlen);
  * then validation. argv[0] is skipped. */
 ConfigStatus config_load(Config *cfg, int argc, char **argv, const char *default_path, char *err,
                          size_t errlen);
+
+/* Web build: settings from URL query parameters. kv holds count key/value
+ * pairs as kv[0], kv[1], kv[2], ... (already URL-decoded). Starts from the
+ * defaults; later pairs win. width and height are ignored with a warning on
+ * `warn` (may be NULL); assets_dir and config are errors. No cross-field
+ * validation: the page size is only known at run time. 0 on success, else -1
+ * with a message naming the parameter in err. */
+int config_load_pairs(Config *cfg, int count, char **kv, FILE *warn, char *err, size_t errlen);
 
 int config_parse_hex_color(const char *s, Rgb8 *out);
 
