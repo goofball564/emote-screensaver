@@ -58,16 +58,30 @@ that only two distinct colors exist (see "Manual check").
   (`emote_frame_alpha`), each frame's stored duration, and one collision `box`: the union of all
   frames' visible pixels. A PNG or static AVIF is one frame. Durations are stored raw;
   `app_frame_duration` applies the 0.1 s minimum.
-- Dependencies fetched at configure time (`CMakeLists.txt`, `FetchContent`, URL + SHA256): GLFW
-  (desktop only), libavif and libaom (both builds; decode-only, generic C target, no asm, no C++
+- Dependencies fetched at configure time (`CMakeLists.txt`, `FetchContent`, URL + SHA256), all
+  **desktop only**: GLFW, libavif and libaom (decode-only, generic C target, no asm, no C++
   compiled). libaom is declared before libavif so libavif's `AVIF_CODEC_AOM=LOCAL` module uses
-  our pinned archive. libavif is linked into `emote_core` (decoding lives in `emotes.c`).
-  The web page and the web tests link with `-sSTACK_SIZE=1MB` (`EMOTE_WEB_STACK_SIZE`): libaom's
-  decoder overflows Emscripten's 64 KB default on real animated AVIFs, which silently corrupts
-  memory. Keep it. The web tests also use `-sSTACK_OVERFLOW_CHECK=2` so an overflow aborts.
+  our pinned archive. On the desktop libavif is linked into `emote_core` and
+  `EMOTE_HAVE_LIBAVIF` is defined (PUBLIC, so the tests see it); `emotes.c` compiles its libavif
+  code only under that define.
+- **AVIF on the web** is decoded by the browser, not libaom: `emotes_load_dir` takes an
+  `EmoteAvifDecoder` (NULL = libavif). `main()` in `main_web.c` asks `web/shell.html`
+  (`emoteAvif`, WebCodecs `ImageDecoder`) to decode every AVIF in parallel and returns. When all
+  are done, the page calls `emote_web_start()`, which runs `emotes_load_dir` with a decoder that
+  copies the page's results into the heap (`ui_take_avif`). Then it creates the context, uploads
+  and starts the main loop. The threshold, box and skip warnings stay in C. Without
+  `ImageDecoder`, AVIFs are skipped with a warning; PNGs still load. The browser's alpha matches
+  libaom's byte for byte (checked on real emotes). Keep the page working without special headers
+  (no SharedArrayBuffer, threads or COOP/COEP).
+- The web page and the web tests link with `-sSTACK_SIZE=1MB` (`EMOTE_WEB_STACK_SIZE`). It was
+  added because libaom overflowed Emscripten's 64 KB default (silent memory corruption); libaom is
+  no longer in the web build, but keep it. The web tests also use `-sSTACK_OVERFLOW_CHECK=2` so an
+  overflow aborts.
 - `web/shell.html` — the page around the canvas: query → `argv` pairs (parsed in C by
-  `config_load_pairs`), canvas sizing, the error element. Keep page JS here. `main_web.c` has
-  only the thin `EM_JS` calls into it.
+  `config_load_pairs`), canvas sizing, the error element, AVIF decoding (`emoteAvif`). Keep page
+  JS here. `main_web.c` has only the thin `EM_JS` calls into it. In `EM_JS` bodies, use
+  double-quoted strings and no `===`/`!==` (the C preprocessor and clang-format treat them as C
+  tokens).
 - `tests/test_<module>.c` — one CTest executable per module. They use the `CHECK*` macros in
   `tests/test_util.h`, not `assert` (which `NDEBUG` disables in Release builds, i.e. in CI).
   `tests/test_fs.h` has temp-file helpers. Tests run in the build dir and create `tmp_*` files
@@ -121,7 +135,8 @@ Tests that differ by platform use `#ifdef __EMSCRIPTEN__` (e.g. `background = tr
 - Error messages name the problem (file:line for config files). Exit codes: 0 ok/help, 1 runtime
   (assets, GL), 2 configuration.
 - Formatting: `.clang-format` (LLVM base, 4-space indent, 100 columns).
-- Commits: Conventional Commits (`feat:`, `fix:`, `docs:`, `test:`, `build:`, `ci:`, `chore:`).
+- Commits: Conventional Commits (`feat:`, `fix:`, `perf:`, `docs:`, `test:`, `build:`, `ci:`,
+  `chore:`).
 
 ## Manual check (Linux, headless)
 
@@ -142,4 +157,7 @@ Chrome at several devicePixelRatio values. Use `--force-device-scale-factor`, **
 `deviceScaleFactor` emulation, because emulation doesn't change `devicePixelContentBoxSize` and
 hides 1:1 errors. Check that the screenshot has exactly two colors and that its size equals
 `canvas.width × canvas.height`. For `?background=transparent`, every pixel must be alpha 0 or the
-sprite color at alpha 255.
+sprite color at alpha 255. AVIF decoding is the browser's here, so also compare the decoded alpha
+with the desktop's when that path changes, and check the page with `ImageDecoder` removed (CDP
+`Page.addScriptToEvaluateOnNewDocument` with `delete window.ImageDecoder`): AVIFs are skipped,
+PNGs shown.
