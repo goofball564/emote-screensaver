@@ -50,8 +50,8 @@ static void draw(const App *app, const Renderer *r) {
     if (!app_sprite_rect(app, &rect)) {
         return; /* minimized */
     }
-    render_frame(r, app->fb_w, app->fb_h, app->cfg.background, 0, app->current, rect.x, rect.y,
-                 rect.w, rect.h, app->color.rgb, (float)app->cfg.alpha_threshold);
+    render_frame(r, app->fb_w, app->fb_h, app->cfg.background, 0, app->current, app->frame, rect.x,
+                 rect.y, rect.w, rect.h, app->color.rgb, (float)app->cfg.alpha_threshold);
 }
 
 static GLFWwindow *create_window(const Config *cfg) {

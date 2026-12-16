@@ -81,6 +81,9 @@ int render_init(Renderer *r, char *err, size_t errlen) {
     r->vao = r->vbo = 0;
     r->textures = NULL;
     r->texture_count = 0;
+    r->first_texture = NULL;
+    r->frame_counts = NULL;
+    r->emote_count = 0;
 
     /* Keying safety: nothing may mix sprite color with the background or
      * shift the background value. */
@@ -182,14 +185,22 @@ void render_check_framebuffer(FILE *warn) {
 int render_upload_emotes(Renderer *r, const EmoteSet *set, char *err, size_t errlen) {
     GLint max_size = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_size);
-    r->textures = (unsigned int *)calloc((size_t)set->count, sizeof(unsigned int));
-    if (r->textures == NULL) {
+    int total = 0;
+    for (int i = 0; i < set->count; i++) {
+        total += set->items[i].frame_count;
+    }
+    r->first_texture = (int *)calloc((size_t)set->count, sizeof(int));
+    r->frame_counts = (int *)calloc((size_t)set->count, sizeof(int));
+    r->textures = (unsigned int *)calloc((size_t)total, sizeof(unsigned int));
+    if (r->first_texture == NULL || r->frame_counts == NULL || r->textures == NULL) {
         set_err(err, errlen, "out of memory");
         return -1;
     }
-    glGenTextures(set->count, r->textures);
-    r->texture_count = set->count;
+    r->emote_count = set->count;
+    glGenTextures(total, r->textures);
+    r->texture_count = total;
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    int next = 0;
     for (int i = 0; i < set->count; i++) {
         const Emote *e = &set->items[i];
         if (e->w > max_size || e->h > max_size) {
@@ -197,15 +208,22 @@ int render_upload_emotes(Renderer *r, const EmoteSet *set, char *err, size_t err
                     e->h, (int)max_size);
             return -1;
         }
-        glBindTexture(GL_TEXTURE_2D, r->textures[i]);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, e->w, e->h, 0, GL_RED, GL_UNSIGNED_BYTE, e->alpha);
-        glGenerateMipmap(GL_TEXTURE_2D);
-        /* Linear for smooth upscaled outlines (thresholded in the shader);
-         * mipmaps so large sources shrink without aliasing. */
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        r->first_texture[i] = next;
+        r->frame_counts[i] = e->frame_count;
+        /* Every frame exactly like a PNG: same format, filtering and
+         * threshold, so outlines look the same. */
+        for (int f = 0; f < e->frame_count; f++) {
+            glBindTexture(GL_TEXTURE_2D, r->textures[next++]);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_R8, e->w, e->h, 0, GL_RED, GL_UNSIGNED_BYTE,
+                         emote_frame_alpha(e, f));
+            glGenerateMipmap(GL_TEXTURE_2D);
+            /* Linear for smooth upscaled outlines (thresholded in the shader);
+             * mipmaps so large sources shrink without aliasing. */
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
     }
     glBindTexture(GL_TEXTURE_2D, 0);
     if (glGetError() != GL_NO_ERROR) {
@@ -215,8 +233,8 @@ int render_upload_emotes(Renderer *r, const EmoteSet *set, char *err, size_t err
     return 0;
 }
 
-void render_frame(const Renderer *r, int fb_w, int fb_h, Rgb8 bg, int transparent, int index, int x,
-                  int y, int w, int h, Rgb8 color, float threshold) {
+void render_frame(const Renderer *r, int fb_w, int fb_h, Rgb8 bg, int transparent, int index,
+                  int frame, int x, int y, int w, int h, Rgb8 color, float threshold) {
     glViewport(0, 0, fb_w, fb_h);
     if (transparent) {
         /* Web only: fully transparent; the sprite is still written at alpha 1. */
@@ -227,7 +245,7 @@ void render_frame(const Renderer *r, int fb_w, int fb_h, Rgb8 bg, int transparen
     }
     glClear(GL_COLOR_BUFFER_BIT);
 
-    if (index < 0 || index >= r->texture_count) {
+    if (index < 0 || index >= r->emote_count || frame < 0 || frame >= r->frame_counts[index]) {
         return;
     }
     glUseProgram(r->program);
@@ -237,7 +255,7 @@ void render_frame(const Renderer *r, int fb_w, int fb_h, Rgb8 bg, int transparen
     glUniform1f(r->u_threshold, threshold);
     glUniform3f(r->u_color, color.r / 255.0f, color.g / 255.0f, color.b / 255.0f);
     glActiveTexture(GL_TEXTURE0);
-    glBindTexture(GL_TEXTURE_2D, r->textures[index]);
+    glBindTexture(GL_TEXTURE_2D, r->textures[r->first_texture[index] + frame]);
     glBindVertexArray(r->vao);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glBindVertexArray(0);
@@ -250,6 +268,11 @@ void render_shutdown(Renderer *r) {
         r->textures = NULL;
     }
     r->texture_count = 0;
+    free(r->first_texture);
+    free(r->frame_counts);
+    r->first_texture = NULL;
+    r->frame_counts = NULL;
+    r->emote_count = 0;
     if (r->vbo != 0) {
         glDeleteBuffers(1, &r->vbo);
     }

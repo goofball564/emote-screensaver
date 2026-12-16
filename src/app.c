@@ -24,6 +24,8 @@ int app_init(App *app, uint64_t seed) {
         return -1;
     }
     app->current = playlist_current(&app->playlist);
+    app->frame = 0;
+    app->frame_elapsed = 0.0;
     app->switch_timer = 0.0;
     app->skip_requested = 0;
     app->started = 0;
@@ -38,6 +40,8 @@ void app_start(App *app) {
     physics_init(&app->body, app->boxes[app->current], app->win_w, app->win_h, app->cfg.speed,
                  &app->rng);
     app->color = color_pick(&app->picker, &app->rng);
+    app->frame = 0;
+    app->frame_elapsed = 0.0;
     app->started = 1;
 }
 
@@ -49,14 +53,42 @@ void app_set_window_size(App *app, double w, double h) {
     }
 }
 
-static void switch_emote(App *app) {
+/* Returns 1 if another emote is now shown. */
+static int switch_emote(App *app) {
     app->switch_timer = 0.0;
     if (app->emotes.count <= 1) {
-        return;
+        return 0; /* a single emote keeps its animation going */
     }
     app->current = playlist_next(&app->playlist, &app->rng);
+    app->frame = 0;
+    app->frame_elapsed = 0.0;
     /* Position and velocity carry on; only pull the new box back inside. */
     physics_clamp(&app->body, app->boxes[app->current], app->win_w, app->win_h);
+    return 1;
+}
+
+double app_frame_duration(double duration) {
+    if (!(duration > APP_TINY_FRAME_DURATION)) {
+        return APP_MIN_FRAME_DURATION; /* also NaN */
+    }
+    return duration;
+}
+
+static void advance_animation(App *app, double dt) {
+    const Emote *e = &app->emotes.items[app->current];
+    if (e->frame_count <= 1 || e->durations == NULL) {
+        return;
+    }
+    app->frame_elapsed += dt;
+    /* Bounded: dt <= PHYSICS_MAX_DT and every duration is > 10 ms. */
+    for (;;) {
+        double d = app_frame_duration(e->durations[app->frame]);
+        if (app->frame_elapsed < d) {
+            break;
+        }
+        app->frame_elapsed -= d;
+        app->frame = (app->frame + 1) % e->frame_count;
+    }
 }
 
 void app_frame(App *app, double dt) {
@@ -67,9 +99,15 @@ void app_frame(App *app, double dt) {
         dt = PHYSICS_MAX_DT;
     }
     app->switch_timer += dt;
+    int switched = 0;
     if (app->skip_requested || app->switch_timer >= app->cfg.switch_interval) {
         app->skip_requested = 0;
-        switch_emote(app);
+        switched = switch_emote(app);
+    }
+    /* A newly shown emote starts its first frame now; dt was spent on the
+     * previous one. */
+    if (app->started && !switched) {
+        advance_animation(app, dt);
     }
     if (app->started && app->win_w > 0.0 && app->win_h > 0.0 &&
         physics_step(&app->body, app->boxes[app->current], app->win_w, app->win_h, dt, NULL,

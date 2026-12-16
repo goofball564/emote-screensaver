@@ -2,6 +2,7 @@
 
 #include <stdlib.h>
 
+#include "avif_fixtures.h"
 #include "emotes.h"
 #include "test_util.h"
 
@@ -38,8 +39,11 @@ static const unsigned char PNG_RGB[] = {
 #define EMPTY_DIR "tmp_emotes_empty"
 
 static void cleanup(void) {
-    const char *files[] = {DIR "/a_partial.png", DIR "/b_rgb.PNG", DIR "/c_clear.png",
-                           DIR "/d_bad.png", DIR "/e_notes.txt"};
+    const char *files[] = {DIR "/a_partial.png", DIR "/b_rgb.PNG",         DIR "/c_clear.png",
+                           DIR "/d_bad.png",     DIR "/e_notes.txt",       DIR "/f_static.avif",
+                           DIR "/g_deep.AVIF",   DIR "/h_anim.avif",       DIR "/i_opaque.avif",
+                           DIR "/j_clear.avif",  DIR "/k_clear_anim.avif", DIR "/l_bad.avif",
+                           DIR "/m_motion.avif"};
     for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
         remove(files[i]);
     }
@@ -65,6 +69,9 @@ static void test_load_mixed_folder(void) {
     if (set.count == 2) {
         const Emote *a = &set.items[0];
         CHECK(strstr(a->path, "a_partial.png") != NULL);
+        CHECK_INT_EQ(a->frame_count, 1);
+        CHECK(a->durations != NULL && a->durations[0] == 0.0);
+        CHECK(emote_frame_alpha(a, 0) == a->alpha);
         CHECK_INT_EQ(a->w, 4);
         CHECK_INT_EQ(a->h, 3);
         CHECK_INT_EQ(a->alpha[1 * 4 + 1], 255);
@@ -122,7 +129,7 @@ static void test_empty_folder(void) {
     EmoteSet set;
     char err[512] = "";
     CHECK(emotes_load_dir(EMPTY_DIR, 0.5, &set, NULL, err, sizeof(err)) != 0);
-    CHECK(strstr(err, "no .png files") != NULL);
+    CHECK(strstr(err, "no .png or .avif files") != NULL);
     cleanup();
 }
 
@@ -134,7 +141,170 @@ static void test_nothing_loadable(void) {
     EmoteSet set;
     char err[512] = "";
     CHECK(emotes_load_dir(DIR, 0.5, &set, NULL, err, sizeof(err)) != 0);
-    CHECK(strstr(err, "none of the 2 .png files") != NULL);
+    CHECK(strstr(err, "none of the 2 .png or .avif files") != NULL);
+    cleanup();
+}
+
+static char *read_warnings(FILE *warn, char *buf, size_t len) {
+    rewind(warn);
+    size_t n = fread(buf, 1, len - 1, warn);
+    buf[n] = '\0';
+    return buf;
+}
+
+static void write_avif_folder(void) {
+    CHECK_INT_EQ(fs_mkdir(DIR), 0);
+    CHECK_INT_EQ(fs_write(DIR "/a_partial.png", PNG_PARTIAL, sizeof(PNG_PARTIAL)), 0);
+    CHECK_INT_EQ(fs_write(DIR "/f_static.avif", AVIF_STATIC, sizeof(AVIF_STATIC)), 0);
+    CHECK_INT_EQ(fs_write(DIR "/g_deep.AVIF", AVIF_STATIC10, sizeof(AVIF_STATIC10)), 0);
+    CHECK_INT_EQ(fs_write(DIR "/h_anim.avif", AVIF_ANIM, sizeof(AVIF_ANIM)), 0);
+    CHECK_INT_EQ(fs_write(DIR "/i_opaque.avif", AVIF_OPAQUE, sizeof(AVIF_OPAQUE)), 0);
+    CHECK_INT_EQ(fs_write(DIR "/j_clear.avif", AVIF_CLEAR, sizeof(AVIF_CLEAR)), 0);
+    CHECK_INT_EQ(fs_write(DIR "/k_clear_anim.avif", AVIF_ANIM_CLEAR, sizeof(AVIF_ANIM_CLEAR)), 0);
+    CHECK_INT_EQ(fs_write_text(DIR "/l_bad.avif", "this is not an avif"), 0);
+}
+
+/* Same alpha as PNG_PARTIAL, whatever the format or depth. */
+static void check_partial_alpha(const Emote *e) {
+    CHECK_INT_EQ(e->frame_count, 1);
+    CHECK_INT_EQ(e->w, 4);
+    CHECK_INT_EQ(e->h, 3);
+    if (e->w == 4 && e->h == 3) {
+        CHECK_INT_EQ(e->alpha[0], 0);
+        CHECK_INT_EQ(e->alpha[1 * 4 + 1], 255);
+        CHECK_INT_EQ(e->alpha[1 * 4 + 2], 128);
+        CHECK_INT_EQ(e->alpha[2 * 4 + 3], 127);
+    }
+    CHECK_INT_EQ(e->box.x0, 1);
+    CHECK_INT_EQ(e->box.y0, 1);
+    CHECK_INT_EQ(e->box.x1, 3);
+    CHECK_INT_EQ(e->box.y1, 2);
+}
+
+static void test_load_avif(void) {
+    cleanup();
+    write_avif_folder();
+
+    EmoteSet set;
+    char err[512] = "";
+    FILE *warn = fopen("tmp_emotes_warn.txt", "w+");
+    CHECK(warn != NULL);
+    CHECK_INT_EQ(emotes_load_dir(DIR, 0.5, &set, warn, err, sizeof(err)), 0);
+    /* Kept, in sorted order: the PNG, the static, 10-bit, animated and opaque
+     * AVIFs. Skipped: the transparent static and animated AVIFs, the corrupt one. */
+    CHECK_INT_EQ(set.count, 5);
+    if (set.count == 5) {
+        CHECK(strstr(set.items[0].path, "a_partial.png") != NULL);
+        check_partial_alpha(&set.items[0]);
+
+        /* A static AVIF behaves like the PNG. */
+        const Emote *st = &set.items[1];
+        CHECK(strstr(st->path, "f_static.avif") != NULL);
+        check_partial_alpha(st);
+        CHECK(st->durations[0] == 0.0);
+
+        /* 10-bit alpha is rounded to 8 bits: the same values. */
+        CHECK(strstr(set.items[2].path, "g_deep.AVIF") != NULL);
+        check_partial_alpha(&set.items[2]);
+
+        const Emote *an = &set.items[3];
+        CHECK(strstr(an->path, "h_anim.avif") != NULL);
+        CHECK_INT_EQ(an->frame_count, 3);
+        CHECK_INT_EQ(an->w, 4);
+        CHECK_INT_EQ(an->h, 3);
+        if (an->frame_count == 3) {
+            CHECK_NEAR(an->durations[0], 0.100, 1e-9);
+            CHECK_NEAR(an->durations[1], 0.250, 1e-9);
+            CHECK_NEAR(an->durations[2], 0.001, 1e-9); /* raw: app.c applies the minimum */
+            const uint8_t *f0 = emote_frame_alpha(an, 0);
+            const uint8_t *f1 = emote_frame_alpha(an, 1);
+            const uint8_t *f2 = emote_frame_alpha(an, 2);
+            CHECK_INT_EQ(f0[1 * 4 + 1], 255);
+            CHECK_INT_EQ(f0[1 * 4 + 2], 255);
+            CHECK_INT_EQ(f0[0], 0);
+            CHECK_INT_EQ(f1[0], 255);
+            CHECK_INT_EQ(f1[1], 255);
+            CHECK_INT_EQ(f1[1 * 4 + 1], 0);
+            /* The empty frame is kept and draws nothing. */
+            int any = 0;
+            for (int i = 0; i < 12; i++) {
+                any |= f2[i];
+            }
+            CHECK_INT_EQ(any, 0);
+        }
+        /* Union of [1,3)x[1,2) and [0,2)x[0,1). */
+        CHECK_INT_EQ(an->box.x0, 0);
+        CHECK_INT_EQ(an->box.y0, 0);
+        CHECK_INT_EQ(an->box.x1, 3);
+        CHECK_INT_EQ(an->box.y1, 2);
+
+        /* No alpha plane: fully opaque, like an RGB PNG. */
+        const Emote *op = &set.items[4];
+        CHECK(strstr(op->path, "i_opaque.avif") != NULL);
+        CHECK_INT_EQ(op->w, 3);
+        CHECK_INT_EQ(op->h, 2);
+        CHECK_INT_EQ(op->box.x0, 0);
+        CHECK_INT_EQ(op->box.y0, 0);
+        CHECK_INT_EQ(op->box.x1, 3);
+        CHECK_INT_EQ(op->box.y1, 2);
+    }
+    if (warn != NULL) {
+        char buf[4096];
+        read_warnings(warn, buf, sizeof(buf));
+        CHECK(strstr(buf, "'" DIR "/j_clear.avif': no pixel has alpha >= 0.5 (the image is "
+                          "transparent)") != NULL);
+        CHECK(strstr(buf, "'" DIR "/k_clear_anim.avif': no pixel in any of its 2 frames has "
+                          "alpha >= 0.5 (every frame is transparent)") != NULL);
+        CHECK(strstr(buf, "warning: skipping '" DIR "/l_bad.avif': ") != NULL);
+        CHECK(strstr(buf, "h_anim.avif") == NULL);
+        fclose(warn);
+        remove("tmp_emotes_warn.txt");
+    }
+    emotes_free(&set);
+    cleanup();
+}
+
+/* Regression: lossy inter frames need more than Emscripten's default 64 KB
+ * stack in libaom's decoder; with too small a stack the web build corrupts
+ * memory and crashes here. */
+static void test_load_avif_with_inter_frames(void) {
+    cleanup();
+    CHECK_INT_EQ(fs_mkdir(DIR), 0);
+    CHECK_INT_EQ(fs_write(DIR "/m_motion.avif", AVIF_MOTION, sizeof(AVIF_MOTION)), 0);
+    EmoteSet set;
+    char err[512] = "";
+    CHECK_INT_EQ(emotes_load_dir(DIR, 0.5, &set, NULL, err, sizeof(err)), 0);
+    CHECK_INT_EQ(set.count, 1);
+    if (set.count == 1) {
+        const Emote *e = &set.items[0];
+        CHECK_INT_EQ(e->frame_count, 8);
+        CHECK_INT_EQ(e->w, 128);
+        CHECK_INT_EQ(e->h, 128);
+        for (int f = 0; f < e->frame_count && f < 8; f++) {
+            CHECK_NEAR(e->durations[f], 0.080, 1e-9);
+            /* Every frame has its circle: the center row is visible. */
+            const uint8_t *a = emote_frame_alpha(e, f);
+            int visible = 0;
+            for (int x = 0; x < 128; x++) {
+                visible += a[64 * 128 + x] >= 128;
+            }
+            CHECK(visible > 20);
+        }
+    }
+    emotes_free(&set);
+    cleanup();
+}
+
+static void test_nothing_loadable_avif(void) {
+    cleanup();
+    CHECK_INT_EQ(fs_mkdir(DIR), 0);
+    CHECK_INT_EQ(fs_write(DIR "/j_clear.avif", AVIF_CLEAR, sizeof(AVIF_CLEAR)), 0);
+    CHECK_INT_EQ(fs_write(DIR "/k_clear_anim.avif", AVIF_ANIM_CLEAR, sizeof(AVIF_ANIM_CLEAR)), 0);
+    CHECK_INT_EQ(fs_write_text(DIR "/l_bad.avif", "nope"), 0);
+    EmoteSet set;
+    char err[512] = "";
+    CHECK(emotes_load_dir(DIR, 0.5, &set, NULL, err, sizeof(err)) != 0);
+    CHECK(strstr(err, "none of the 3 .png or .avif files") != NULL);
     cleanup();
 }
 
@@ -143,5 +313,8 @@ int main(void) {
     RUN(test_missing_folder);
     RUN(test_empty_folder);
     RUN(test_nothing_loadable);
+    RUN(test_load_avif);
+    RUN(test_load_avif_with_inter_frames);
+    RUN(test_nothing_loadable_avif);
     return TEST_EXIT();
 }

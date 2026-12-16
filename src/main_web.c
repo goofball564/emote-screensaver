@@ -109,7 +109,7 @@ static void frame(void) {
         }
         /* Background only: no stale sprite under the message. */
         render_frame(&renderer, app.fb_w, app.fb_h, app.cfg.background,
-                     app.cfg.background_transparent, -1, 0, 0, 0, 0, app.color.rgb,
+                     app.cfg.background_transparent, -1, 0, 0, 0, 0, 0, app.color.rgb,
                      (float)app.cfg.alpha_threshold);
         return;
     }
@@ -126,7 +126,7 @@ static void frame(void) {
     PixelRect rect = {0, 0, 0, 0};
     int index = app_sprite_rect(&app, &rect) ? app.current : -1;
     render_frame(&renderer, app.fb_w, app.fb_h, app.cfg.background, app.cfg.background_transparent,
-                 index, rect.x, rect.y, rect.w, rect.h, app.color.rgb,
+                 index, app.frame, rect.x, rect.y, rect.w, rect.h, app.color.rgb,
                  (float)app.cfg.alpha_threshold);
 }
 
@@ -187,7 +187,7 @@ int main(int argc, char **argv) {
     mkdir(app.cfg.assets_dir, 0755);
     if (emotes_load_dir(app.cfg.assets_dir, app.cfg.alpha_threshold, &app.emotes, stderr, err,
                         sizeof(err)) != 0) {
-        fatal(err, "Emotes are baked in at build time: add PNGs to assets/ (or set "
+        fatal(err, "Emotes are baked in at build time: add PNG or AVIF files to assets/ (or set "
                    "EMOTE_WEB_ASSETS_DIR) and rebuild.");
         return 0;
     }

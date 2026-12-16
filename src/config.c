@@ -37,7 +37,7 @@ static const KeyInfo KEYS[] = {
     {"alpha_threshold", KEY_THRESHOLD, offsetof(Config, alpha_threshold),
      "alpha cutoff for the silhouette, in (0, 1]"},
     {"assets_dir", KEY_PATH, offsetof(Config, assets_dir),
-     "folder with .png emotes (relative to the working directory)"},
+     "folder with .png/.avif emotes (relative to the working directory)"},
 };
 #define KEY_COUNT (sizeof(KEYS) / sizeof(KEYS[0]))
 

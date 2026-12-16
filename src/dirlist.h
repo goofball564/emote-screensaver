@@ -1,4 +1,5 @@
-/* List the .png files directly inside a directory (Win32 / POSIX). */
+/* List the emote images (.png, .avif) directly inside a directory, and read
+ * files with UTF-8 paths (Win32 / POSIX). */
 #ifndef EMOTE_DIRLIST_H
 #define EMOTE_DIRLIST_H
 
@@ -16,11 +17,18 @@ typedef struct PathList {
     int count;
 } PathList;
 
-/* Case-insensitive ".png" extension check on a file name. */
-int dirlist_has_png_extension(const char *name);
+/* Case-insensitive ".avif" extension check on a file name. */
+int dirlist_has_avif_extension(const char *name);
 
-/* Regular files with a .png extension (any case), not recursive. */
-DirListStatus dirlist_png(const char *dir, PathList *out);
+/* Case-insensitive ".png" or ".avif" extension check on a file name. */
+int dirlist_has_image_extension(const char *name);
+
+/* Regular files with a .png or .avif extension (any case), not recursive. */
+DirListStatus dirlist_images(const char *dir, PathList *out);
+
+/* Read a whole file (UTF-8 path, also on Windows) into a malloc'd buffer.
+ * 0 on success (free *data); -1 on failure. */
+int dirlist_read_file(const char *path, unsigned char **data, size_t *len);
 
 void pathlist_free(PathList *list);
 
