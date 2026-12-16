@@ -1,31 +1,80 @@
 /* emote-screensaver, web entry point (Emscripten): WebGL2 context, main loop
  * and input (html5.h). The per-frame logic is shared with the desktop build
  * (app.c). Settings come from the URL query, which web/shell.html passes as
- * key/value pairs in argv. The page markup, the error element and the canvas
- * sizing (ResizeObserver) live in web/shell.html. */
+ * key/value pairs in argv. The page markup, the error element, the canvas
+ * sizing (ResizeObserver) and AVIF decoding (the browser's ImageDecoder) live
+ * in web/shell.html.
+ *
+ * Startup: main() reads the settings and asks the page to decode every AVIF
+ * in the assets folder (in parallel, asynchronously), then returns. When all
+ * are done, the page calls emote_web_start(), which loads the emotes (taking
+ * the AVIF frames the page decoded), uploads them and starts the main loop. */
 #define _POSIX_C_SOURCE 200809L
 
 #include <emscripten/emscripten.h>
 #include <emscripten/html5.h>
 
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 
 #include "app.h"
 #include "config.h"
+#include "dirlist.h"
 #include "emotes.h"
 #include "render.h"
 
 #define PROG "emote-screensaver"
 #define CANVAS "#canvas"
 
-/* Thin calls into the helpers defined in web/shell.html. */
+/* Thin calls into the helpers defined in web/shell.html. In EM_JS bodies,
+ * use double-quoted strings and no ===/!== (the C preprocessor and
+ * clang-format see them as C tokens). */
 EM_JS(void, ui_show_error, (const char *text), { emoteUi.showError(UTF8ToString(text)); });
 EM_JS(void, ui_hide_error, (void), { emoteUi.hideError(); });
 EM_JS(void, ui_set_background, (const char *css), { emoteUi.setBackground(UTF8ToString(css)); });
+
+/* Start decoding these AVIF files (paths separated by '\n', possibly none);
+ * _emote_web_start is called once every one is decoded or has failed. */
+EM_JS(void, ui_decode_avifs, (const char *paths), {
+    var list = UTF8ToString(paths).split("\n").filter(function(p) { return p.length > 0; });
+    emoteAvif.decodeAll(
+        list, function(p) { return FS.readFile(p); }, function() { _emote_web_start(); });
+});
+
+/* The page's result for one AVIF, copied into malloc'd buffers (see
+ * EmoteAvifDecoder); the page then drops its copy. */
+EM_JS_DEPS(emote_take_avif, "$stringToUTF8");
+EM_JS(int, ui_take_avif,
+      (const char *path, int *w, int *h, int *frames, uint8_t **alpha, double **durations,
+       char *why, int whylen),
+      {
+          var r = emoteAvif.take(UTF8ToString(path));
+          if (typeof r.error == "string") {
+              stringToUTF8(r.error, why, whylen);
+              return -1;
+          }
+          var a = _malloc(Math.max(r.alpha.length, 1));
+          var d = _malloc(Math.max(r.durations.length * 8, 8));
+          if (!a || !d) {
+              _free(a);
+              _free(d);
+              stringToUTF8("out of memory", why, whylen);
+              return -1;
+          }
+          HEAPU8.set(r.alpha, a);
+          HEAPF64.set(r.durations, d >> 3);
+          HEAP32[w >> 2] = r.w;
+          HEAP32[h >> 2] = r.h;
+          HEAP32[frames >> 2] = r.frames;
+          HEAPU32[alpha >> 2] = a;
+          HEAPU32[durations >> 2] = d;
+          return 0;
+      });
 
 static App app; /* zero-initialized */
 static Renderer renderer;
@@ -71,6 +120,11 @@ static void apply_size(int fb_w, int fb_h, double css_w, double css_h) {
     app.fb_w = fb_w;
     app.fb_h = fb_h;
     app_set_window_size(&app, css_w, css_h);
+}
+
+static int take_avif(const char *path, int *w, int *h, int *frames, uint8_t **alpha,
+                     double **durations, char *why, size_t whylen) {
+    return ui_take_avif(path, w, h, frames, alpha, durations, why, (int)whylen);
 }
 
 static EM_BOOL on_key(int type, const EmscriptenKeyboardEvent *e, void *user) {
@@ -185,11 +239,41 @@ int main(int argc, char **argv) {
     /* Emotes are preloaded into /assets at build time. Without any, the build
      * preloads nothing; create the folder so the message says it is empty. */
     mkdir(app.cfg.assets_dir, 0755);
-    if (emotes_load_dir(app.cfg.assets_dir, app.cfg.alpha_threshold, &app.emotes, stderr, err,
-                        sizeof(err)) != 0) {
+
+    /* The browser decodes the AVIFs; the rest of startup waits for it. If the
+     * folder can't be listed, emote_web_start reports why. */
+    PathList list;
+    char *paths = NULL;
+    if (dirlist_images(app.cfg.assets_dir, &list) == DIRLIST_OK) {
+        size_t len = 1;
+        for (int i = 0; i < list.count; i++) {
+            len += strlen(list.paths[i]) + 1;
+        }
+        paths = (char *)malloc(len);
+        if (paths != NULL) {
+            paths[0] = '\0';
+            for (int i = 0; i < list.count; i++) {
+                if (dirlist_has_avif_extension(list.paths[i])) {
+                    strcat(paths, list.paths[i]);
+                    strcat(paths, "\n");
+                }
+            }
+        }
+        pathlist_free(&list);
+    }
+    ui_decode_avifs(paths != NULL ? paths : "");
+    free(paths);
+    return 0;
+}
+
+/* Called by the page once every AVIF is decoded (or has failed). */
+EMSCRIPTEN_KEEPALIVE void emote_web_start(void) {
+    char err[1024];
+    if (emotes_load_dir(app.cfg.assets_dir, app.cfg.alpha_threshold, take_avif, &app.emotes, stderr,
+                        err, sizeof(err)) != 0) {
         fatal(err, "Emotes are baked in at build time: add PNG or AVIF files to assets/ (or set "
                    "EMOTE_WEB_ASSETS_DIR) and rebuild.");
-        return 0;
+        return;
     }
     printf(PROG ": loaded %d emote%s\n", app.emotes.count, app.emotes.count == 1 ? "" : "s");
 
@@ -197,22 +281,22 @@ int main(int argc, char **argv) {
         fatal("could not create a WebGL2 context (WebGL2 is unavailable or disabled in this "
               "browser)",
               NULL);
-        return 0;
+        return;
     }
     if (render_init(&renderer, err, sizeof(err)) != 0) {
         fatal(err, NULL);
-        return 0;
+        return;
     }
     render_check_framebuffer(stderr);
     if (render_upload_emotes(&renderer, &app.emotes, err, sizeof(err)) != 0) {
         fatal(err, NULL);
-        return 0;
+        return;
     }
 
     last_time = emscripten_get_now() / 1000.0;
     if (app_init(&app, (uint64_t)time(NULL) ^ (uint64_t)(last_time * 1e6)) != 0) {
         fatal("out of memory", NULL);
-        return 0;
+        return;
     }
 
     /* First size until the ResizeObserver reports the exact one. */
@@ -223,5 +307,4 @@ int main(int argc, char **argv) {
 
     emscripten_set_keydown_callback(EMSCRIPTEN_EVENT_TARGET_WINDOW, NULL, EM_FALSE, on_key);
     emscripten_set_main_loop(frame, 0, EM_FALSE);
-    return 0;
 }

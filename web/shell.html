@@ -73,6 +73,129 @@
     },
   };
 
+  /* AVIF decoding with the browser's own decoder (WebCodecs ImageDecoder;
+   * OBS's browser source is Chromium). Called from src/main_web.c: every AVIF
+   * is decoded in parallel before the first frame, then the C side takes each
+   * result (alpha only, plus frame durations) and does the rest exactly as
+   * for a PNG: threshold, box, skip warnings. Alpha matches libaom's on the
+   * desktop byte for byte. */
+  var emoteAvif = {
+    results: new Map(),
+
+    /* readFile(path) -> Uint8Array (the preloaded file); done() when every
+     * file has a result. */
+    decodeAll: function (paths, readFile, done) {
+      var self = this;
+      Promise.all(paths.map(function (path) {
+        return self.decodeOne(path, readFile).then(function (result) {
+          self.results.set(path, result);
+        }, function (e) {
+          self.results.set(path, { error: String((e && e.message) || e) });
+        });
+      })).then(done);
+    },
+
+    /* { w, h, frames, alpha: Uint8Array (frames x w x h), durations:
+     * Float64Array (seconds; 0 for a still image) } or { error }. */
+    take: function (path) {
+      var result = this.results.get(path);
+      this.results.delete(path);
+      return result || { error: 'it was not decoded' };
+    },
+
+    decodeOne: async function (path, readFile) {
+      if (typeof ImageDecoder === 'undefined' ||
+          !(await ImageDecoder.isTypeSupported('image/avif'))) {
+        throw new Error('this browser cannot decode AVIF (ImageDecoder is unavailable)');
+      }
+      var data = readFile(path);
+      var decoder = new ImageDecoder({ data: data, type: 'image/avif' });
+      try {
+        /* Both: `completed` can resolve before the tracks are known. */
+        await decoder.tracks.ready;
+        await decoder.completed;
+        var track = decoder.tracks.selectedTrack;
+        var frames = track ? track.frameCount : 0;
+        if (frames < 1) {
+          throw new Error('the image is empty');
+        }
+        var w = 0, h = 0, alpha = null;
+        var durations = new Float64Array(frames);
+        for (var i = 0; i < frames; i++) {
+          var image = (await decoder.decode({ frameIndex: i })).image;
+          try {
+            var fw = image.visibleRect.width, fh = image.visibleRect.height;
+            if (i === 0) {
+              w = fw;
+              h = fh;
+              alpha = new Uint8Array(w * h * frames);
+            } else if (fw !== w || fh !== h) {
+              throw new Error('frame ' + (i + 1) + ' is ' + fw + 'x' + fh + ', not ' + w +
+                              'x' + h + ' like the first frame');
+            }
+            await this.copyAlpha(image, w, h, alpha.subarray(i * w * h, (i + 1) * w * h));
+            /* Microseconds; a still image has no timing: 0, like a PNG. */
+            durations[i] = frames > 1 ? (image.duration || 0) / 1e6 : 0;
+          } finally {
+            image.close();
+          }
+        }
+        return { w: w, h: h, frames: frames, alpha: alpha, durations: durations };
+      } finally {
+        decoder.close();
+      }
+    },
+
+    /* The frame's alpha into out (w x h bytes), from whatever pixel format the
+     * browser decoded to. Deeper alpha is rounded to 8 bits like libavif's. */
+    copyAlpha: async function (image, w, h, out) {
+      var format = image.format;
+      if (format === null) {
+        /* Not readable as is: ask for a conversion (newer browsers). */
+        format = 'RGBA';
+      }
+      if (format === 'RGBX' || format === 'BGRX' || /^(I4[24][024]|NV12)(P1[02])?$/.test(format)) {
+        out.fill(255); /* no alpha: opaque, like a PNG without alpha */
+        return;
+      }
+      var options = image.format === null ? { format: 'RGBA' } : {};
+      var buf = new Uint8Array(image.allocationSize(options));
+      var layout = await image.copyTo(buf, options);
+      var x, y, row;
+      if (format === 'RGBA' || format === 'BGRA') {
+        for (y = 0; y < h; y++) {
+          row = layout[0].offset + y * layout[0].stride;
+          for (x = 0; x < w; x++) {
+            out[y * w + x] = buf[row + x * 4 + 3];
+          }
+        }
+        return;
+      }
+      var deep = /^I4[24][024]AP(1[02])$/.exec(format);
+      if (/^I4[24][024]A$/.test(format) || deep) {
+        var plane = layout[3]; /* Y, U, V, A */
+        if (!deep) {
+          for (y = 0; y < h; y++) {
+            row = plane.offset + y * plane.stride;
+            out.set(buf.subarray(row, row + w), y * w);
+          }
+          return;
+        }
+        var max = (1 << Number(deep[1])) - 1;
+        var view = new DataView(buf.buffer);
+        for (y = 0; y < h; y++) {
+          row = plane.offset + y * plane.stride;
+          for (x = 0; x < w; x++) {
+            var v = Math.min(view.getUint16(row + x * 2, true), max);
+            out[y * w + x] = Math.floor((v * 255 + Math.floor(max / 2)) / max);
+          }
+        }
+        return;
+      }
+      throw new Error('unsupported decoded pixel format ' + format);
+    },
+  };
+
   /* URL query -> argv as key/value pairs (already decoded), parsed and
    * validated in C by config_load_pairs. */
   function queryArguments() {

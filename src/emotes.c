@@ -6,7 +6,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef EMOTE_HAVE_LIBAVIF
 #include <avif/avif.h>
+#endif
 
 #include "dirlist.h"
 #include "stb_image.h"
@@ -39,13 +41,8 @@ static void decoded_free(Decoded *d) {
     d->durations = NULL;
 }
 
-/* Allocates d->alpha and d->durations (zeroed) for w x h x frames. */
-static int decoded_alloc(Decoded *d, int w, int h, int frames, char *why, size_t whylen) {
-    d->w = w;
-    d->h = h;
-    d->frame_count = frames;
-    d->alpha = NULL;
-    d->durations = NULL;
+/* 0 if w x h x frames is a non-empty size whose byte count fits in size_t. */
+static int check_size(int w, int h, int frames, char *why, size_t whylen) {
     if (w <= 0 || h <= 0 || frames <= 0) {
         snprintf(why, whylen, "the image is empty");
         return -1;
@@ -55,6 +52,20 @@ static int decoded_alloc(Decoded *d, int w, int h, int frames, char *why, size_t
         snprintf(why, whylen, "the image is too large");
         return -1;
     }
+    return 0;
+}
+
+/* Allocates d->alpha and d->durations (zeroed) for w x h x frames. */
+static int decoded_alloc(Decoded *d, int w, int h, int frames, char *why, size_t whylen) {
+    d->w = w;
+    d->h = h;
+    d->frame_count = frames;
+    d->alpha = NULL;
+    d->durations = NULL;
+    if (check_size(w, h, frames, why, whylen) != 0) {
+        return -1;
+    }
+    size_t px = (size_t)w * (size_t)h;
     d->alpha = (uint8_t *)malloc(px * (size_t)frames);
     d->durations = (double *)calloc((size_t)frames, sizeof(double));
     if (d->alpha == NULL || d->durations == NULL) {
@@ -84,6 +95,36 @@ static int decode_png(const char *path, Decoded *out, char *why, size_t whylen) 
     return 0;
 }
 
+/* An AVIF decoded by the platform's decoder. */
+static int decode_external(EmoteAvifDecoder decoder, const char *path, Decoded *out, char *why,
+                           size_t whylen) {
+    int w = 0, h = 0, frames = 0;
+    uint8_t *alpha = NULL;
+    double *durations = NULL;
+    snprintf(why, whylen, "the decoder failed");
+    if (decoder(path, &w, &h, &frames, &alpha, &durations, why, whylen) != 0) {
+        return -1;
+    }
+    /* Same checks as for our own buffers. */
+    int bad = check_size(w, h, frames, why, whylen) != 0;
+    if (!bad && (alpha == NULL || durations == NULL)) {
+        snprintf(why, whylen, "the decoder returned no pixels");
+        bad = 1;
+    }
+    if (bad) {
+        free(alpha);
+        free(durations);
+        return -1;
+    }
+    out->w = w;
+    out->h = h;
+    out->frame_count = frames;
+    out->alpha = alpha;
+    out->durations = durations;
+    return 0;
+}
+
+#ifdef EMOTE_HAVE_LIBAVIF
 static void avif_error(const avifDecoder *dec, avifResult r, char *why, size_t whylen) {
     if (dec != NULL && dec->diag.error[0] != '\0') {
         snprintf(why, whylen, "%s (%s)", avifResultToString(r), dec->diag.error);
@@ -179,12 +220,30 @@ done:
     return rc;
 }
 
+#endif /* EMOTE_HAVE_LIBAVIF */
+
+static int decode_any_avif(EmoteAvifDecoder decoder, const char *path, Decoded *out, char *why,
+                           size_t whylen) {
+    if (decoder != NULL) {
+        return decode_external(decoder, path, out, why, whylen);
+    }
+#ifdef EMOTE_HAVE_LIBAVIF
+    return decode_avif(path, out, why, whylen);
+#else
+    (void)out;
+    snprintf(why, whylen, "AVIF decoding is not available in this build");
+    return -1;
+#endif
+}
+
 /* Takes ownership of path on success. 0 on success, -1 if skipped. */
-static int load_one(char *path, uint8_t min_alpha, double threshold, Emote *out, FILE *warn) {
+static int load_one(char *path, EmoteAvifDecoder decoder, uint8_t min_alpha, double threshold,
+                    Emote *out, FILE *warn) {
     Decoded d;
     char why[512];
-    int failed = dirlist_has_avif_extension(path) ? decode_avif(path, &d, why, sizeof(why))
-                                                  : decode_png(path, &d, why, sizeof(why));
+    int failed = dirlist_has_avif_extension(path)
+                     ? decode_any_avif(decoder, path, &d, why, sizeof(why))
+                     : decode_png(path, &d, why, sizeof(why));
     if (failed) {
         if (warn != NULL) {
             fprintf(warn, "warning: skipping '%s': %s\n", path, why);
@@ -237,8 +296,8 @@ static int load_one(char *path, uint8_t min_alpha, double threshold, Emote *out,
     return 0;
 }
 
-int emotes_load_dir(const char *dir, double alpha_threshold, EmoteSet *out, FILE *warn, char *err,
-                    size_t errlen) {
+int emotes_load_dir(const char *dir, double alpha_threshold, EmoteAvifDecoder avif_decoder,
+                    EmoteSet *out, FILE *warn, char *err, size_t errlen) {
     out->items = NULL;
     out->count = 0;
 
@@ -275,8 +334,8 @@ int emotes_load_dir(const char *dir, double alpha_threshold, EmoteSet *out, FILE
     }
     uint8_t min_alpha = bbox_threshold_byte(alpha_threshold);
     for (int i = 0; i < list.count; i++) {
-        if (load_one(list.paths[i], min_alpha, alpha_threshold, &out->items[out->count], warn) ==
-            0) {
+        if (load_one(list.paths[i], avif_decoder, min_alpha, alpha_threshold,
+                     &out->items[out->count], warn) == 0) {
             out->count++;
             list.paths[i] = NULL; /* ownership moved */
         }
