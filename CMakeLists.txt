@@ -81,6 +81,13 @@ endif()
 add_library(stb_image STATIC src/stb_image_impl.c)
 target_include_directories(stb_image PUBLIC third_party/stb)
 
+# Web build: libaom's AV1 decoder recurses through block partitions and keeps
+# sizeable buffers on the stack. Emscripten's default 64 KB stack overflows on
+# real animated AVIFs (inter frames) and corrupts memory, so use 1 MB: the
+# default main-thread stack on Windows, where the desktop build decodes the
+# same files. Also used by the tests, so they decode under the same limit.
+set(EMOTE_WEB_STACK_SIZE "-sSTACK_SIZE=1MB")
+
 # --- Our code ---------------------------------------------------------------
 
 function(emote_warnings target)
@@ -126,6 +133,7 @@ else()
     -sMIN_WEBGL_VERSION=2
     -sMAX_WEBGL_VERSION=2
     -sALLOW_MEMORY_GROWTH=1
+    ${EMOTE_WEB_STACK_SIZE}
     -sENVIRONMENT=web
     "-sEXPORTED_FUNCTIONS=_main,_emote_web_resize"
     --shell-file ${EMOTE_SHELL}
@@ -174,7 +182,10 @@ foreach(name app bbox color config dirlist emotes physics playlist)
   if(EMSCRIPTEN)
     # Run under node (CMAKE_CROSSCOMPILING_EMULATOR) with the real file system
     # for the tmp_* files, and pass main's return value on as the exit code.
-    target_link_options(test_${name} PRIVATE -sNODERAWFS=1 -sEXIT_RUNTIME=1 -sENVIRONMENT=node)
+    # Same stack as the page; STACK_OVERFLOW_CHECK=2 makes an overflow abort
+    # the test instead of silently corrupting memory.
+    target_link_options(test_${name} PRIVATE -sNODERAWFS=1 -sEXIT_RUNTIME=1 -sENVIRONMENT=node
+                        ${EMOTE_WEB_STACK_SIZE} -sSTACK_OVERFLOW_CHECK=2)
   endif()
   add_test(NAME ${name} COMMAND test_${name})
   set_tests_properties(${name} PROPERTIES WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

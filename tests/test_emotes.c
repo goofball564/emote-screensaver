@@ -42,7 +42,8 @@ static void cleanup(void) {
     const char *files[] = {DIR "/a_partial.png", DIR "/b_rgb.PNG",         DIR "/c_clear.png",
                            DIR "/d_bad.png",     DIR "/e_notes.txt",       DIR "/f_static.avif",
                            DIR "/g_deep.AVIF",   DIR "/h_anim.avif",       DIR "/i_opaque.avif",
-                           DIR "/j_clear.avif",  DIR "/k_clear_anim.avif", DIR "/l_bad.avif"};
+                           DIR "/j_clear.avif",  DIR "/k_clear_anim.avif", DIR "/l_bad.avif",
+                           DIR "/m_motion.avif"};
     for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
         remove(files[i]);
     }
@@ -263,6 +264,37 @@ static void test_load_avif(void) {
     cleanup();
 }
 
+/* Regression: lossy inter frames need more than Emscripten's default 64 KB
+ * stack in libaom's decoder; with too small a stack the web build corrupts
+ * memory and crashes here. */
+static void test_load_avif_with_inter_frames(void) {
+    cleanup();
+    CHECK_INT_EQ(fs_mkdir(DIR), 0);
+    CHECK_INT_EQ(fs_write(DIR "/m_motion.avif", AVIF_MOTION, sizeof(AVIF_MOTION)), 0);
+    EmoteSet set;
+    char err[512] = "";
+    CHECK_INT_EQ(emotes_load_dir(DIR, 0.5, &set, NULL, err, sizeof(err)), 0);
+    CHECK_INT_EQ(set.count, 1);
+    if (set.count == 1) {
+        const Emote *e = &set.items[0];
+        CHECK_INT_EQ(e->frame_count, 8);
+        CHECK_INT_EQ(e->w, 128);
+        CHECK_INT_EQ(e->h, 128);
+        for (int f = 0; f < e->frame_count && f < 8; f++) {
+            CHECK_NEAR(e->durations[f], 0.080, 1e-9);
+            /* Every frame has its circle: the center row is visible. */
+            const uint8_t *a = emote_frame_alpha(e, f);
+            int visible = 0;
+            for (int x = 0; x < 128; x++) {
+                visible += a[64 * 128 + x] >= 128;
+            }
+            CHECK(visible > 20);
+        }
+    }
+    emotes_free(&set);
+    cleanup();
+}
+
 static void test_nothing_loadable_avif(void) {
     cleanup();
     CHECK_INT_EQ(fs_mkdir(DIR), 0);
@@ -282,6 +314,7 @@ int main(void) {
     RUN(test_empty_folder);
     RUN(test_nothing_loadable);
     RUN(test_load_avif);
+    RUN(test_load_avif_with_inter_frames);
     RUN(test_nothing_loadable_avif);
     return TEST_EXIT();
 }

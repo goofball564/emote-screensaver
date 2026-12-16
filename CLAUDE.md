@@ -62,6 +62,9 @@ that only two distinct colors exist (see "Manual check").
   (desktop only), libavif and libaom (both builds; decode-only, generic C target, no asm, no C++
   compiled). libaom is declared before libavif so libavif's `AVIF_CODEC_AOM=LOCAL` module uses
   our pinned archive. libavif is linked into `emote_core` (decoding lives in `emotes.c`).
+  The web page and the web tests link with `-sSTACK_SIZE=1MB` (`EMOTE_WEB_STACK_SIZE`): libaom's
+  decoder overflows Emscripten's 64 KB default on real animated AVIFs, which silently corrupts
+  memory. Keep it. The web tests also use `-sSTACK_OVERFLOW_CHECK=2` so an overflow aborts.
 - `web/shell.html` — the page around the canvas: query → `argv` pairs (parsed in C by
   `config_load_pairs`), canvas sizing, the error element. Keep page JS here. `main_web.c` has
   only the thin `EM_JS` calls into it.
