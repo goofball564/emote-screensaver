@@ -1,8 +1,9 @@
 # CLAUDE.md
 
 C11 + GLFW 3.4 + OpenGL 3.3 core program that shows a bouncing, single-color emote silhouette
-over a flat background, for chroma keying in OBS. The same code also builds with Emscripten into a
-WebAssembly + WebGL2 page for an OBS Browser Source. See README.md for user-facing behavior.
+(from a PNG, or a static or animated AVIF) over a flat background, for chroma keying in OBS. The
+same code also builds with Emscripten into a WebAssembly + WebGL2 page for an OBS Browser Source.
+See README.md for user-facing behavior.
 
 ## Non-negotiable rendering rules (keying safety)
 
@@ -11,11 +12,15 @@ Every change that touches drawing, the window, the framebuffer or colors must ke
 1. **The background is exactly one RGB value** (the `background` setting, default `#808080`) on
    every background pixel. That rules out gradients, vignettes, dithering, sRGB conversion,
    `GL_FRAMEBUFFER_SRGB`, MSAA, and translucent framebuffer alpha.
-2. **The sprite is hard-edged.** Every pixel is either exactly the sprite color or exactly the
-   background. Edges come from the fragment shader's alpha threshold + `discard` with blending
-   **off**. No antialiasing, no alpha-to-coverage, no blending.
-3. The sprite rect is snapped to whole framebuffer pixels (origin and size rounded separately) so
-   the silhouette's shape is identical in every frame.
+2. **The sprite is hard-edged**, in every animation frame. Every pixel is either exactly the
+   sprite color or exactly the background. Edges come from the fragment shader's alpha threshold
+   + `discard` with blending **off**. No antialiasing, no alpha-to-coverage, no blending. Every
+   animation frame is its own `GL_R8` texture drawn with that same shader.
+3. Each emote has one sprite rect (`App.fit`), shared by all its animation frames, and it is
+   snapped to whole framebuffer pixels (origin and size rounded separately). So the sprite's size
+   never changes while an emote is shown, a static emote's silhouette is identical in every
+   frame, and each animation frame's silhouette is identical every time it is shown. Animation
+   frames differ only by which texture is sampled.
 4. Colors are passed as 8-bit values (`Rgb8`) divided by 255, so they reach the 8-bit framebuffer
    unchanged. Fragment alpha is always 1.0.
 
@@ -46,15 +51,25 @@ that only two distinct colors exist (see "Manual check").
   (per-frame logic shared by desktop and web), `config`, `physics`, `bbox`, `color`, `playlist`,
   `dirlist`, `emotes`, `rng`. Platform code lives only in `main.c` (desktop, GLFW),
   `main_web.c` (web, Emscripten `html5.h`) and `render.c` (GL 3.3 core / WebGL2, selected with
-  `#ifdef __EMSCRIPTEN__`). Both entry points call `app_frame` and `app_sprite_rect`. Don't copy
-  frame logic into them.
+  `#ifdef __EMSCRIPTEN__`). Both entry points call `app_frame` and `app_sprite_rect`, and pass
+  `app.current` and `app.frame` to `render_frame`. Don't copy frame logic (switching, animation
+  timing) into them.
+- `Emote` (`emotes.h`) holds `frame_count` frames of 8-bit alpha in one buffer
+  (`emote_frame_alpha`), each frame's stored duration, and one collision `box`: the union of all
+  frames' visible pixels. A PNG or static AVIF is one frame. Durations are stored raw;
+  `app_frame_duration` applies the 0.1 s minimum.
+- Dependencies fetched at configure time (`CMakeLists.txt`, `FetchContent`, URL + SHA256): GLFW
+  (desktop only), libavif and libaom (both builds; decode-only, generic C target, no asm, no C++
+  compiled). libaom is declared before libavif so libavif's `AVIF_CODEC_AOM=LOCAL` module uses
+  our pinned archive. libavif is linked into `emote_core` (decoding lives in `emotes.c`).
 - `web/shell.html` — the page around the canvas: query → `argv` pairs (parsed in C by
   `config_load_pairs`), canvas sizing, the error element. Keep page JS here. `main_web.c` has
   only the thin `EM_JS` calls into it.
 - `tests/test_<module>.c` — one CTest executable per module. They use the `CHECK*` macros in
   `tests/test_util.h`, not `assert` (which `NDEBUG` disables in Release builds, i.e. in CI).
   `tests/test_fs.h` has temp-file helpers. Tests run in the build dir and create `tmp_*` files
-  there.
+  there. `tests/avif_fixtures.h` holds synthetic AVIFs as byte arrays; regenerate it with
+  `sh tests/gen_avif_fixtures.sh` (ImageMagick, avifenc), never by hand.
 - `third_party/` — vendored glad (generated, GL 3.3 core, no extensions; not compiled for the
   web) and stb_image (pinned commit). Don't edit these; regenerate/re-download (see the README in
   each folder). They're excluded from clang-format and compiled without our warning flags.
@@ -64,7 +79,8 @@ that only two distinct colors exist (see "Manual check").
 ## Commands
 
 ```sh
-cmake -S . -B build                     # configure (fetches GLFW 3.4, pinned by SHA256)
+cmake -S . -B build                     # configure (CMake >= 3.28, Perl; fetches GLFW 3.4,
+                                        # libavif 1.4.2, libaom 3.15.3, pinned by SHA256)
 cmake --build build                     # build
 ctest --test-dir build --output-on-failure
 cmake -S . -B build -DEMOTE_WERROR=ON   # warnings as errors (what CI uses)
@@ -76,7 +92,7 @@ On multi-config generators (MSVC), add `--config Release` to the build and `-C R
 Web build (emsdk 7.0.5 activated, as in CI):
 
 ```sh
-emcmake cmake -S . -B build-web -DEMOTE_WERROR=ON   # add -DEMOTE_WEB_ASSETS_DIR=<dir> for test PNGs
+emcmake cmake -S . -B build-web -DEMOTE_WERROR=ON   # add -DEMOTE_WEB_ASSETS_DIR=<dir> for test images
 cmake --build build-web                             # -> build-web/index.{html,js,wasm,data}
 ctest --test-dir build-web --output-on-failure      # unit tests under node (NODERAWFS)
 python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web
@@ -111,10 +127,12 @@ Xvfb :99 -screen 0 2400x1400x24 &
 env -u WAYLAND_DISPLAY DISPLAY=:99 ./build/emote-screensaver --assets-dir /tmp/test-emotes &
 import -window "$(DISPLAY=:99 xdotool search --name '^emote-screensaver$')" -display :99 shot.png
 # Expect exactly 2 distinct colors: the background and one sprite color.
+# For an animated AVIF, take several shots while it shows: each has 2 colors, the shapes differ.
 DISPLAY=:99 xdotool key --window <id> n       # next emote; Escape quits
 ```
 
-Generate test PNGs in a temp folder, never in `assets/`.
+Generate test images (PNG, static and animated AVIF with avifenc) in a temp folder, never in
+`assets/`.
 
 Web: build with `-DEMOTE_WEB_ASSETS_DIR=<temp folder>`, serve over HTTP, and screenshot in headless
 Chrome at several devicePixelRatio values. Use `--force-device-scale-factor`, **not** CDP

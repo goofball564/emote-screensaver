@@ -10,8 +10,9 @@ It is made to be captured in OBS and **chroma-keyed**:
 - The silhouette is one solid color with hard edges. It has no antialiasing or blending, so no
   pixel ever mixes the sprite color with the gray.
 
-The emote's shape comes from the alpha channel of a PNG (e.g. a Twitch emote). The PNG's own
-colors are ignored. There is no sound.
+The emote's shape comes from the alpha channel of a PNG or an AVIF (e.g. a Twitch or 7TV emote).
+Animated AVIFs play their animation while they bounce. The image's own colors are ignored. There
+is no sound.
 
 There are two builds from the same code: a desktop program (captured with Window Capture) and a
 [web page](#web-build) (WebAssembly + WebGL2) for an OBS **Browser Source**, which can also use a
@@ -19,9 +20,12 @@ transparent background instead of a key color.
 
 ## Build
 
-You need CMake 3.20 or newer and a C11 compiler. GLFW 3.4 is downloaded automatically during
-configuration (so the first configure needs internet access). glad and stb_image are vendored in
-`third_party/`.
+You need CMake 3.28 or newer, a C11 compiler and Perl. GLFW 3.4, libavif 1.4.2 and libaom 3.15.3
+are downloaded automatically during configuration (so the first configure needs internet access),
+each pinned by SHA256. libavif and libaom (decoder only) decode AVIF emotes and are built as
+portable C without assembly, so no NASM is needed. libaom's build runs a Perl script, and its
+CMake project looks for a C++ compiler, though nothing is compiled as C++. The usual toolchains
+below include one. glad and stb_image are vendored in `third_party/`.
 
 ### Linux
 
@@ -29,12 +33,12 @@ Install the X11/Wayland/OpenGL development packages GLFW needs:
 
 ```sh
 # Debian/Ubuntu
-sudo apt install build-essential cmake libwayland-dev libxkbcommon-dev xorg-dev libgl-dev
+sudo apt install build-essential cmake perl libwayland-dev libxkbcommon-dev xorg-dev libgl-dev
 # Fedora
-sudo dnf install gcc cmake wayland-devel libxkbcommon-devel libXcursor-devel libXi-devel \
+sudo dnf install gcc gcc-c++ cmake perl wayland-devel libxkbcommon-devel libXcursor-devel libXi-devel \
     libXinerama-devel libXrandr-devel mesa-libGL-devel
 # Arch
-sudo pacman -S base-devel cmake wayland libxkbcommon libxcursor libxi libxinerama libxrandr mesa
+sudo pacman -S base-devel cmake perl wayland libxkbcommon libxcursor libxi libxinerama libxrandr mesa
 ```
 
 Then:
@@ -49,7 +53,7 @@ The program is `build/emote-screensaver`.
 ### macOS
 
 Install the Xcode command line tools (`xcode-select --install`) and CMake (e.g. `brew install
-cmake`), then:
+cmake`). Perl comes with macOS. Then:
 
 ```sh
 cmake -S . -B build
@@ -61,7 +65,8 @@ The program is `build/emote-screensaver`.
 ### Windows
 
 Install Visual Studio 2022 (or the Build Tools) with the **Desktop development with C++**
-workload, which includes CMake. In a *Developer PowerShell for VS*:
+workload, which includes CMake, and Perl (e.g. [Strawberry Perl](https://strawberryperl.com),
+`winget install StrawberryPerl.StrawberryPerl`) on the `PATH`. In a *Developer PowerShell for VS*:
 
 ```powershell
 cmake -S . -B build
@@ -79,12 +84,32 @@ ctest --test-dir build -C Release --output-on-failure # Windows (multi-config ge
 
 ## Add emotes
 
-Put `.png` files (the extension can be any case) directly in the `assets/` folder. Subfolders are
-not searched. Only the alpha channel is used, so any PNG with transparency works. Images of any
-size or aspect ratio are scaled to fit the sprite square (224×224 by default) and centered.
+Put `.png` and `.avif` files (the extension can be any case) directly in the `assets/` folder.
+Both formats are mixed in one sorted list and one playlist. Subfolders are not searched. Only the
+alpha channel is used, so any image with transparency works. Images of any size or aspect ratio
+are scaled to fit the sprite square (224×224 by default) and centered.
+
+**AVIF.** A static AVIF works exactly like a PNG. An animated AVIF (an image sequence, like most
+animated 7TV emotes) plays its animation as the same hard-edged silhouette:
+
+- Every frame is decoded once at startup. Alpha deeper than 8 bits is converted to 8 bits, so
+  `alpha_threshold` means the same as for a PNG. An AVIF without alpha is a solid rectangle, like
+  a PNG without alpha.
+- Each frame is shown for the duration stored in the file, and the animation loops forever. A
+  frame stored as 10 ms or shorter (or 0) is shown for 100 ms, as browsers do for GIFs.
+- The animation starts at its first frame whenever the emote comes on screen (at startup, on a
+  switch, or with **N**). Switching still happens on time, even mid-animation. A lone animated
+  emote just keeps animating.
+- All frames share one size and one collision box: the union of the visible pixels of every
+  frame. Bounces therefore stay steady while the shape changes, and a frame that is thinner than
+  the others may bounce a little before it reaches the wall.
+- Frames with no visible pixel draw nothing (background only). A file where every frame is fully
+  transparent is skipped.
+
+Notes:
 
 - A file that can't be loaded, or is fully transparent, is skipped with a warning.
-- If the folder is missing or has no loadable PNG, the program prints an error and exits.
+- If the folder is missing or has no loadable PNG or AVIF, the program prints an error and exits.
 - Emotes are loaded once at startup. Restart the program to pick up new files.
 
 The `assets/` folder is git-ignored (except `.gitkeep`), so emote images are never committed. They
@@ -126,7 +151,7 @@ Settings come from three places. Each one overrides the one before it:
 | `switch_interval` | `--switch-interval` | `30`      | Seconds between emote switches |
 | `background`      | `--background`      | `#808080` | Background (key) color, `#RRGGBB`. `transparent` is accepted only in the [web build](#web-build) |
 | `alpha_threshold` | `--alpha-threshold` | `0.5`     | Pixels with alpha at or above this, in (0, 1], are drawn |
-| `assets_dir`      | `--assets-dir`      | `assets`  | Folder with the `.png` emotes |
+| `assets_dir`      | `--assets-dir`      | `assets`  | Folder with the `.png` and `.avif` emotes |
 
 Flags work as `--speed 150` or `--speed=150`. `--help` lists all options with their defaults.
 Unknown keys or flags and invalid values are errors that name the problem.
@@ -149,7 +174,8 @@ background = #808080
   scaling is not applied. A 1920×1080 window is therefore exactly 1920×1080 pixels, which matches
   a 1920×1080 OBS canvas.
 - **Bounces.** The collision box is the bounding box of the emote's visible pixels, not the padded
-  square, so the silhouette visibly touches the walls. A corner hit counts as one bounce.
+  square, so the silhouette visibly touches the walls. For an animated emote it is the union over
+  all frames. A corner hit counts as one bounce.
 - **Colors.** Each new color has a random hue at least 60° away from the previous one, with
   saturation ≥ 0.8 and value ≥ 0.9. That keeps colors far from gray. If you choose a saturated
   background color (e.g. a green screen), sprite hues also stay at least 60° away from it.
@@ -206,13 +232,15 @@ cmake --build build-web
 ctest --test-dir build-web --output-on-failure   # optional: unit tests under node
 ```
 
-GLFW is not downloaded for this build. The page is `build-web/index.html`, next to `index.js`,
+GLFW is not downloaded for this build. libavif and libaom are, and they are compiled to
+WebAssembly too, so AVIF emotes are decoded by the same code as on the desktop (not by the
+browser). They make `index.wasm` about 1.3 MB. The page is `build-web/index.html`, next to `index.js`,
 `index.wasm` and `index.data` (the emotes). These four files are all you need. Copy them anywhere.
 
-**Emotes are baked in at build time.** The `.png` files directly in `assets/` are packed into
-`index.data`. To use another folder, configure with
+**Emotes are baked in at build time.** The `.png` and `.avif` files directly in `assets/` are
+packed into `index.data`. To use another folder, configure with
 `-DEMOTE_WEB_ASSETS_DIR=/path/to/emotes`. After adding, removing or changing images, run
-`cmake --build build-web` again. If the folder has no PNGs the build still works, and the page
+`cmake --build build-web` again. If the folder has no PNG or AVIF files the build still works, and the page
 shows an error saying there are no emotes.
 
 ### Serve it
@@ -280,17 +308,18 @@ scheme, so it may work, but an HTTP server is the reliable route.
 src/            program sources
   main.c          desktop: window, GL context, main loop, input (GLFW)
   main_web.c      web: WebGL2 context, main loop, input (Emscripten html5.h)
-  app.c           per-frame logic shared by both: switching, motion, colors, sprite rect
+  app.c           per-frame logic shared by both: switching, animation, motion, colors, sprite rect
   render.c        shaders and drawing (OpenGL 3.3 / WebGL2)
   config.c        defaults, INI file, flags, URL query (web)
   physics.c       motion and bouncing
   bbox.c          visible-pixel bounding box, fitting into the sprite square
   color.c         vivid color picking
   playlist.c      shuffled playlist
-  dirlist.c       listing .png files (Win32 / POSIX)
-  emotes.c        loading PNG alpha with stb_image
+  dirlist.c       listing .png/.avif files, reading files (Win32 / POSIX)
+  emotes.c        loading alpha: PNG with stb_image, static/animated AVIF with libavif
   rng.c           PCG32 random numbers
-tests/          unit tests (CTest), one executable per module (run under node for the web build)
+tests/          unit tests (CTest), one executable per module (run under node for the web build);
+                gen_avif_fixtures.sh regenerates the synthetic AVIFs in avif_fixtures.h
 web/            shell.html: the web page around the canvas (sizing, error text)
 third_party/    glad (GL 3.3 core loader) and stb_image, with licenses
 assets/         your emotes (git-ignored)
@@ -300,4 +329,5 @@ assets/         your emotes (git-ignored)
 
 MIT, see [LICENSE](LICENSE). Third-party code in `third_party/` keeps its own license: stb_image
 is public domain/MIT, glad's generated loader is WTFPL/CC0 plus Apache-2.0 for Khronos-derived
-content, and GLFW (downloaded at build time for the desktop build) is zlib.
+content. Downloaded at build time: GLFW (desktop build only) is zlib, libavif is BSD-2-Clause, and
+libaom is BSD-2-Clause together with the Alliance for Open Media Patent License 1.0.
