@@ -5,6 +5,7 @@
 #include "dirlist.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -18,14 +19,66 @@
 #include <unistd.h>
 #endif
 
-int dirlist_has_png_extension(const char *name) {
+/* Case-insensitive check that name ends with ext (ext is lowercase). */
+static int has_extension(const char *name, const char *ext) {
     size_t n = strlen(name);
-    if (n < 4) {
+    size_t el = strlen(ext);
+    if (n < el) {
         return 0;
     }
-    const char *ext = name + n - 4;
-    return ext[0] == '.' && tolower((unsigned char)ext[1]) == 'p' &&
-           tolower((unsigned char)ext[2]) == 'n' && tolower((unsigned char)ext[3]) == 'g';
+    const char *tail = name + n - el;
+    for (size_t i = 0; i < el; i++) {
+        if (tolower((unsigned char)tail[i]) != ext[i]) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int dirlist_has_avif_extension(const char *name) { return has_extension(name, ".avif"); }
+
+int dirlist_has_image_extension(const char *name) {
+    return has_extension(name, ".png") || dirlist_has_avif_extension(name);
+}
+
+static FILE *open_read(const char *path);
+
+int dirlist_read_file(const char *path, unsigned char **data, size_t *len) {
+    *data = NULL;
+    *len = 0;
+    FILE *f = open_read(path);
+    if (f == NULL) {
+        return -1;
+    }
+    size_t cap = 0, n = 0;
+    unsigned char *buf = NULL;
+    for (;;) {
+        if (n == cap) {
+            size_t ncap = cap == 0 ? 65536 : cap * 2;
+            unsigned char *nb = (unsigned char *)realloc(buf, ncap);
+            if (nb == NULL) {
+                free(buf);
+                fclose(f);
+                return -1;
+            }
+            buf = nb;
+            cap = ncap;
+        }
+        size_t got = fread(buf + n, 1, cap - n, f);
+        n += got;
+        if (got == 0) {
+            break;
+        }
+    }
+    int failed = ferror(f);
+    fclose(f);
+    if (failed) {
+        free(buf);
+        return -1;
+    }
+    *data = buf;
+    *len = n;
+    return 0;
 }
 
 static char *join_path(const char *dir, const char *name) {
@@ -99,7 +152,17 @@ static char *wide_to_utf8(const wchar_t *w) {
     return s;
 }
 
-DirListStatus dirlist_png(const char *dir, PathList *out) {
+static FILE *open_read(const char *path) {
+    wchar_t *wpath = utf8_to_wide(path);
+    if (wpath == NULL) {
+        return NULL;
+    }
+    FILE *f = _wfopen(wpath, L"rb");
+    free(wpath);
+    return f;
+}
+
+DirListStatus dirlist_images(const char *dir, PathList *out) {
     out->paths = NULL;
     out->count = 0;
     wchar_t *wdir = utf8_to_wide(dir);
@@ -145,7 +208,7 @@ DirListStatus dirlist_png(const char *dir, PathList *out) {
             status = DIRLIST_ERROR;
             break;
         }
-        if (dirlist_has_png_extension(name)) {
+        if (dirlist_has_image_extension(name)) {
             char *path = join_path(dir, name);
             if (path == NULL || push_path(out, &cap, path) != 0) {
                 free(path);
@@ -190,7 +253,9 @@ int dirlist_cwd(char *buf, size_t len) {
 
 #else /* POSIX */
 
-DirListStatus dirlist_png(const char *dir, PathList *out) {
+static FILE *open_read(const char *path) { return fopen(path, "rb"); }
+
+DirListStatus dirlist_images(const char *dir, PathList *out) {
     out->paths = NULL;
     out->count = 0;
     struct stat st;
@@ -208,7 +273,7 @@ DirListStatus dirlist_png(const char *dir, PathList *out) {
     DirListStatus status = DIRLIST_OK;
     struct dirent *e;
     while ((e = readdir(d)) != NULL) {
-        if (!dirlist_has_png_extension(e->d_name)) {
+        if (!dirlist_has_image_extension(e->d_name)) {
             continue;
         }
         char *path = join_path(dir, e->d_name);
