@@ -17,6 +17,8 @@ static void make_app(App *app, int count, double w, double h, double scale, int 
         Emote *e = &app->emotes.items[i];
         e->w = 112 + 8 * i;
         e->h = 112;
+        e->frame_count = 1;
+        e->durations = (double *)calloc(1, sizeof(double));
         e->box.x0 = 4;
         e->box.y0 = 6;
         e->box.x1 = e->w - 4;
@@ -29,6 +31,15 @@ static void make_app(App *app, int count, double w, double h, double scale, int 
     if (start) {
         app_start(app);
     }
+}
+
+/* Turns emote i into an animation with these stored durations (seconds). */
+static void make_animated(App *app, int i, int frames, const double *durations) {
+    Emote *e = &app->emotes.items[i];
+    free(e->durations);
+    e->durations = (double *)malloc(sizeof(double) * (size_t)frames);
+    memcpy(e->durations, durations, sizeof(double) * (size_t)frames);
+    e->frame_count = frames;
 }
 
 static int box_inside(const App *app) {
@@ -254,6 +265,154 @@ static void test_transparent_starts_from_gray(void) {
     app_free(&app);
 }
 
+/* Exact binary fractions, so the frame boundaries are hit exactly. */
+#define STEP (1.0 / 64.0)
+
+static void run_steps(App *app, int n) {
+    for (int i = 0; i < n; i++) {
+        app_frame(app, STEP);
+    }
+}
+
+static void test_animation_uses_file_durations_and_loops(void) {
+    App app;
+    make_app(&app, 1, 1920, 1080, 1.0, 0);
+    const double d[] = {0.125, 0.25, 0.0625}; /* 8, 16 and 4 steps */
+    make_animated(&app, 0, 3, d);
+    app.cfg.switch_interval = 0.5; /* a single emote: switching changes nothing */
+    app_start(&app);
+    CHECK_INT_EQ(app.frame, 0);
+
+    run_steps(&app, 7);
+    CHECK_INT_EQ(app.frame, 0);
+    run_steps(&app, 1);
+    CHECK_INT_EQ(app.frame, 1);
+    run_steps(&app, 15);
+    CHECK_INT_EQ(app.frame, 1);
+    run_steps(&app, 1);
+    CHECK_INT_EQ(app.frame, 2);
+    run_steps(&app, 3);
+    CHECK_INT_EQ(app.frame, 2);
+    run_steps(&app, 1);
+    CHECK_INT_EQ(app.frame, 0); /* looped */
+    CHECK_NEAR(app.frame_elapsed, 0.0, EPS);
+
+    /* Past the switch interval (0.4375 s so far, then more): the single
+     * emote's animation keeps going instead of restarting. */
+    run_steps(&app, 9);
+    CHECK_INT_EQ(app.current, 0);
+    CHECK_INT_EQ(app.frame, 1);
+
+    /* dt is clamped like the physics: 10 s advances only 0.25 s. */
+    app.frame = 0;
+    app.frame_elapsed = 0.0;
+    app_frame(&app, 10.0);
+    CHECK_INT_EQ(app.frame, 1);
+    CHECK_NEAR(app.frame_elapsed, 0.125, EPS);
+    app_free(&app);
+}
+
+static void test_animation_restarts_when_shown(void) {
+    App app;
+    make_app(&app, 2, 1920, 1080, 1.0, 0);
+    const double d[] = {0.125, 0.125, 0.125};
+    make_animated(&app, 0, 3, d);
+    make_animated(&app, 1, 3, d);
+    app.cfg.switch_interval = 1000.0;
+    app_start(&app);
+
+    /* Skip (N) mid-animation: the next emote starts at frame 0, and the
+     * frame's dt is not spent on it. */
+    run_steps(&app, 9);
+    CHECK_INT_EQ(app.frame, 1);
+    int first = app.current;
+    app.skip_requested = 1;
+    app_frame(&app, 0.2);
+    CHECK(app.current != first);
+    CHECK_INT_EQ(app.frame, 0);
+    CHECK_NEAR(app.frame_elapsed, 0.0, EPS);
+    run_steps(&app, 1);
+    CHECK_NEAR(app.frame_elapsed, STEP, EPS);
+
+    /* The switch interval, mid-frame: also immediate, also frame 0. */
+    run_steps(&app, 16);
+    CHECK_INT_EQ(app.frame, 2);
+    app.cfg.switch_interval = 0.01;
+    int second = app.current;
+    app_frame(&app, STEP);
+    CHECK(app.current != second);
+    CHECK_INT_EQ(app.frame, 0);
+    CHECK_NEAR(app.frame_elapsed, 0.0, EPS);
+
+    /* A (re)start begins at frame 0 too. */
+    app.frame = 2;
+    app.frame_elapsed = 0.1;
+    app_start(&app);
+    CHECK_INT_EQ(app.frame, 0);
+    CHECK_NEAR(app.frame_elapsed, 0.0, EPS);
+    app_free(&app);
+}
+
+static void test_min_frame_duration(void) {
+    CHECK_NEAR(app_frame_duration(0.0), APP_MIN_FRAME_DURATION, EPS);
+    CHECK_NEAR(app_frame_duration(0.001), APP_MIN_FRAME_DURATION, EPS);
+    CHECK_NEAR(app_frame_duration(0.010), APP_MIN_FRAME_DURATION, EPS);
+    CHECK_NEAR(app_frame_duration(-1.0), APP_MIN_FRAME_DURATION, EPS);
+    CHECK_NEAR(app_frame_duration(nan("")), APP_MIN_FRAME_DURATION, EPS);
+    CHECK_NEAR(app_frame_duration(0.011), 0.011, EPS);
+    CHECK_NEAR(app_frame_duration(0.02), 0.02, EPS);
+    CHECK_NEAR(app_frame_duration(2.5), 2.5, EPS);
+
+    /* In the animation: 0 and 1 ms frames are shown for 0.1 s each. */
+    App app;
+    make_app(&app, 1, 1920, 1080, 1.0, 0);
+    const double d[] = {0.0, 0.001};
+    make_animated(&app, 0, 2, d);
+    app_start(&app);
+    app_frame(&app, 0.0625);
+    CHECK_INT_EQ(app.frame, 0);
+    app_frame(&app, 0.0625);
+    CHECK_INT_EQ(app.frame, 1);
+    CHECK_NEAR(app.frame_elapsed, 0.025, 1e-12);
+    app_frame(&app, 0.0625);
+    CHECK_INT_EQ(app.frame, 1);
+    app_frame(&app, 0.0625);
+    CHECK_INT_EQ(app.frame, 0);
+    app_free(&app);
+}
+
+static void test_animation_keeps_box_and_rect(void) {
+    App app;
+    make_app(&app, 1, 1280, 720, 1.5, 0);
+    const double d[] = {0.125, 0.125, 0.125, 0.125};
+    make_animated(&app, 0, 4, d);
+    app_start(&app);
+    Rect box = app.boxes[0];
+    PixelRect first;
+    CHECK_INT_EQ(app_sprite_rect(&app, &first), 1);
+    int seen[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 200; i++) {
+        app_frame(&app, 1.0 / 60.0);
+        seen[app.frame] = 1;
+        CHECK(memcmp(&app.boxes[app.current], &box, sizeof(box)) == 0);
+        PixelRect r;
+        CHECK_INT_EQ(app_sprite_rect(&app, &r), 1);
+        CHECK_INT_EQ(r.w, first.w);
+        CHECK_INT_EQ(r.h, first.h);
+        CHECK(box_inside(&app));
+    }
+    CHECK(seen[0] && seen[1] && seen[2] && seen[3]);
+    app_free(&app);
+}
+
+static void test_static_emote_stays_on_frame_0(void) {
+    App app;
+    make_app(&app, 1, 1920, 1080, 1.0, 1);
+    run_steps(&app, 100);
+    CHECK_INT_EQ(app.frame, 0);
+    app_free(&app);
+}
+
 int main(void) {
     RUN(test_init);
     RUN(test_dt_is_clamped);
@@ -263,5 +422,10 @@ int main(void) {
     RUN(test_resize_clamps);
     RUN(test_sprite_rect);
     RUN(test_transparent_starts_from_gray);
+    RUN(test_animation_uses_file_durations_and_loops);
+    RUN(test_animation_restarts_when_shown);
+    RUN(test_min_frame_duration);
+    RUN(test_animation_keeps_box_and_rect);
+    RUN(test_static_emote_stays_on_frame_0);
     return TEST_EXIT();
 }
