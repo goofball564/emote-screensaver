@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.28)
 project(emote_screensaver VERSION 0.1.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
@@ -14,10 +14,52 @@ option(EMOTE_WERROR "Treat compiler warnings as errors (on in CI)" OFF)
 
 # --- Dependencies -----------------------------------------------------------
 
+include(FetchContent)
+
+# AVIF decoding, on the desktop and the web alike: libavif with libaom as the
+# AV1 decoder, decode-only, static, built from pinned release archives without
+# our warning flags. libaom is declared here first, so libavif's
+# AVIF_CODEC_AOM=LOCAL module (which declares the same name, `libaom`, by git
+# tag) builds this hash-checked archive instead. libavif's module also undoes
+# libaom's changes to the global CMAKE_C_FLAGS_<CONFIG>.
+# libaom: generic C target (no assembly, so no NASM; no C++ sources), single
+# threaded. Its build needs Perl, and its project() looks for a C++ compiler,
+# but nothing is compiled as C++. EXCLUDE_FROM_ALL: only what we link is built.
+FetchContent_Declare(
+  libaom
+  URL https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz
+  URL_HASH SHA256=12c01dc731ed7b5a999e28120b45bf58a002ba3435a4ba2cfbc1e084a27c9c04
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  EXCLUDE_FROM_ALL
+)
+set(AOM_TARGET_CPU generic CACHE STRING "" FORCE)
+set(CONFIG_MULTITHREAD 0 CACHE STRING "" FORCE)
+set(CONFIG_RUNTIME_CPU_DETECT 0 CACHE STRING "" FORCE)
+
+set(BUILD_SHARED_LIBS OFF)
+set(AVIF_CODEC_AOM LOCAL CACHE STRING "" FORCE)
+set(AVIF_CODEC_AOM_DECODE ON CACHE BOOL "" FORCE)
+set(AVIF_CODEC_AOM_ENCODE OFF CACHE BOOL "" FORCE)
+set(AVIF_LIBYUV OFF CACHE STRING "" FORCE)
+set(AVIF_LIBSHARPYUV OFF CACHE STRING "" FORCE)
+set(AVIF_JPEG OFF CACHE STRING "" FORCE)
+set(AVIF_ZLIBPNG OFF CACHE STRING "" FORCE)
+set(AVIF_LIBXML2 OFF CACHE STRING "" FORCE)
+set(AVIF_BUILD_APPS OFF CACHE BOOL "" FORCE)
+set(AVIF_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(AVIF_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+  libavif
+  URL https://github.com/AOMediaCodec/libavif/archive/refs/tags/v1.4.2.tar.gz
+  URL_HASH SHA256=2b645287340ba5a631d268b551dc2d72bd73ac33335962dd36dcdb6d8366921d
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+  EXCLUDE_FROM_ALL
+)
+FetchContent_MakeAvailable(libavif)
+
 # Web build (emcmake cmake ...): WebGL2 through Emscripten's html5.h, so no
 # GLFW and no glad.
 if(NOT EMSCRIPTEN)
-include(FetchContent)
 
 set(GLFW_BUILD_DOCS OFF CACHE BOOL "" FORCE)
 set(GLFW_BUILD_TESTS OFF CACHE BOOL "" FORCE)
@@ -63,7 +105,7 @@ add_library(emote_core STATIC
   src/rng.c
 )
 target_include_directories(emote_core PUBLIC src)
-target_link_libraries(emote_core PUBLIC stb_image)
+target_link_libraries(emote_core PUBLIC stb_image avif)
 if(NOT MSVC)
   target_link_libraries(emote_core PUBLIC m)
 endif()
@@ -89,21 +131,24 @@ else()
     --shell-file ${EMOTE_SHELL}
   )
 
-  # Emotes are baked in: the .png files directly in this folder are copied to
-  # a staging folder and preloaded as /assets (the default assets_dir, since
-  # the working directory is /). The glob is re-checked on every build, and
-  # the staging folder is rebuilt from scratch when the file list changes.
+  # Emotes are baked in: the .png and .avif files directly in this folder are
+  # copied to a staging folder and preloaded as /assets (the default
+  # assets_dir, since the working directory is /). The glob is re-checked on
+  # every build, and the staging folder is rebuilt from scratch when the file
+  # list changes.
   set(EMOTE_WEB_ASSETS_DIR "${CMAKE_SOURCE_DIR}/assets" CACHE PATH
-      "Folder whose .png files are baked into the web build")
-  file(GLOB EMOTE_WEB_PNGS CONFIGURE_DEPENDS "${EMOTE_WEB_ASSETS_DIR}/*.[pP][nN][gG]")
-  list(SORT EMOTE_WEB_PNGS)
+      "Folder whose .png and .avif files are baked into the web build")
+  file(GLOB EMOTE_WEB_IMAGES CONFIGURE_DEPENDS
+       "${EMOTE_WEB_ASSETS_DIR}/*.[pP][nN][gG]"
+       "${EMOTE_WEB_ASSETS_DIR}/*.[aA][vV][iI][fF]")
+  list(SORT EMOTE_WEB_IMAGES)
   set(EMOTE_WEB_STAGE ${CMAKE_CURRENT_BINARY_DIR}/web_assets)
   file(REMOVE_RECURSE ${EMOTE_WEB_STAGE})
   file(MAKE_DIRECTORY ${EMOTE_WEB_STAGE})
-  if(EMOTE_WEB_PNGS)
+  if(EMOTE_WEB_IMAGES)
     # Copied at build time, so an edited image is picked up by the next build.
     add_custom_target(emote_web_assets
-      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${EMOTE_WEB_PNGS} ${EMOTE_WEB_STAGE}
+      COMMAND ${CMAKE_COMMAND} -E copy_if_different ${EMOTE_WEB_IMAGES} ${EMOTE_WEB_STAGE}
       COMMENT "Staging emotes for the web build"
       VERBATIM)
     add_dependencies(emote-screensaver emote_web_assets)
@@ -113,10 +158,10 @@ else()
     # reports that there are no emotes.
     file(REMOVE ${CMAKE_CURRENT_BINARY_DIR}/index.data)
   endif()
-  list(LENGTH EMOTE_WEB_PNGS EMOTE_WEB_PNG_COUNT)
-  message(STATUS "Web build: ${EMOTE_WEB_PNG_COUNT} emote(s) from ${EMOTE_WEB_ASSETS_DIR}")
+  list(LENGTH EMOTE_WEB_IMAGES EMOTE_WEB_IMAGE_COUNT)
+  message(STATUS "Web build: ${EMOTE_WEB_IMAGE_COUNT} emote(s) from ${EMOTE_WEB_ASSETS_DIR}")
   set_target_properties(emote-screensaver PROPERTIES
-    LINK_DEPENDS "${EMOTE_SHELL};${EMOTE_WEB_PNGS}")
+    LINK_DEPENDS "${EMOTE_SHELL};${EMOTE_WEB_IMAGES}")
 endif()
 
 # --- Tests ------------------------------------------------------------------
