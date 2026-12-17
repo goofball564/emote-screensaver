@@ -22,8 +22,9 @@ transparent background instead of a key color.
 
 You need CMake 3.28 or newer, a C11 compiler and Perl. GLFW 3.4, libavif 1.4.2 and libaom 3.15.3
 are downloaded automatically during configuration (so the first configure needs internet access),
-each pinned by SHA256. libavif and libaom (decoder only) decode AVIF emotes and are built as
-portable C without assembly, so no NASM is needed. libaom's build runs a Perl script, and its
+each pinned by SHA256. libavif and libaom (decoder only) decode AVIF emotes in the desktop program
+(the [web build](#web-build) uses the browser's decoder instead) and are built as portable C
+without assembly, so no NASM is needed. libaom's build runs a Perl script, and its
 CMake project looks for a C++ compiler, though nothing is compiled as C++. The usual toolchains
 below include one. glad and stb_image are vendored in `third_party/`.
 
@@ -92,7 +93,8 @@ are scaled to fit the sprite square (224×224 by default) and centered.
 **AVIF.** A static AVIF works exactly like a PNG. An animated AVIF (an image sequence, like most
 animated 7TV emotes) plays its animation as the same hard-edged silhouette:
 
-- Every frame is decoded once at startup. Alpha deeper than 8 bits is converted to 8 bits, so
+- Every frame is decoded once at startup: with libavif on the desktop, by the browser in the web
+  build (both give the same alpha). Alpha deeper than 8 bits is converted to 8 bits, so
   `alpha_threshold` means the same as for a PNG. An AVIF without alpha is a solid rectangle, like
   a PNG without alpha.
 - Each frame is shown for the duration stored in the file, and the animation loops forever. A
@@ -232,10 +234,17 @@ cmake --build build-web
 ctest --test-dir build-web --output-on-failure   # optional: unit tests under node
 ```
 
-GLFW is not downloaded for this build. libavif and libaom are, and they are compiled to
-WebAssembly too, so AVIF emotes are decoded by the same code as on the desktop (not by the
-browser). They make `index.wasm` about 1.3 MB. The page is `build-web/index.html`, next to `index.js`,
-`index.wasm` and `index.data` (the emotes). These four files are all you need. Copy them anywhere.
+GLFW, libavif and libaom are not downloaded for this build, so `index.wasm` is under 100 KB. The
+page is `build-web/index.html`, next to `index.js`, `index.wasm` and `index.data` (the emotes).
+These four files are all you need. Copy them anywhere.
+
+**AVIF emotes are decoded by the browser** (the WebCodecs `ImageDecoder`, which OBS's Chromium
+browser source has), all at once in parallel before the first frame. Until then the page shows
+only the background. The alpha is the same, byte for byte, as the desktop program's libavif
+decoding. One difference: the browser applies an AVIF's rotation and mirroring properties, which
+the desktop program ignores (emotes don't normally use them). In a browser without `ImageDecoder`
+or without AVIF support, AVIF emotes are skipped with a warning in the browser console, and PNG
+emotes still work.
 
 **Emotes are baked in at build time.** The `.png` and `.avif` files directly in `assets/` are
 packed into `index.data`. To use another folder, configure with
@@ -253,7 +262,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory build-web
 # then open http://127.0.0.1:8000/
 ```
 
-(`emrun build-web/index.html`, from the SDK, works too.)
+(`emrun build-web/index.html`, from the SDK, works too.) No special HTTP headers are needed.
 
 ### Settings (URL query)
 
@@ -317,10 +326,11 @@ src/            program sources
   playlist.c      shuffled playlist
   dirlist.c       listing .png/.avif files, reading files (Win32 / POSIX)
   emotes.c        loading alpha: PNG with stb_image, static/animated AVIF with libavif
+                  (desktop) or a decoder passed in by the platform (web)
   rng.c           PCG32 random numbers
 tests/          unit tests (CTest), one executable per module (run under node for the web build);
                 gen_avif_fixtures.sh regenerates the synthetic AVIFs in avif_fixtures.h
-web/            shell.html: the web page around the canvas (sizing, error text)
+web/            shell.html: the web page around the canvas (sizing, error text, AVIF decoding)
 third_party/    glad (GL 3.3 core loader) and stb_image, with licenses
 assets/         your emotes (git-ignored)
 ```
@@ -329,5 +339,5 @@ assets/         your emotes (git-ignored)
 
 MIT, see [LICENSE](LICENSE). Third-party code in `third_party/` keeps its own license: stb_image
 is public domain/MIT, glad's generated loader is WTFPL/CC0 plus Apache-2.0 for Khronos-derived
-content. Downloaded at build time: GLFW (desktop build only) is zlib, libavif is BSD-2-Clause, and
-libaom is BSD-2-Clause together with the Alliance for Open Media Patent License 1.0.
+content. Downloaded at build time (desktop build only): GLFW is zlib, libavif is BSD-2-Clause, and libaom
+is BSD-2-Clause together with the Alliance for Open Media Patent License 1.0.

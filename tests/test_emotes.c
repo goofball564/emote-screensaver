@@ -1,8 +1,11 @@
 #include "test_fs.h"
 
 #include <stdlib.h>
+#include <string.h>
 
+#ifdef EMOTE_HAVE_LIBAVIF
 #include "avif_fixtures.h"
+#endif
 #include "emotes.h"
 #include "test_util.h"
 
@@ -43,7 +46,7 @@ static void cleanup(void) {
                            DIR "/d_bad.png",     DIR "/e_notes.txt",       DIR "/f_static.avif",
                            DIR "/g_deep.AVIF",   DIR "/h_anim.avif",       DIR "/i_opaque.avif",
                            DIR "/j_clear.avif",  DIR "/k_clear_anim.avif", DIR "/l_bad.avif",
-                           DIR "/m_motion.avif"};
+                           DIR "/m_motion.avif", DIR "/l_fail.avif",       DIR "/m_empty.avif"};
     for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
         remove(files[i]);
     }
@@ -64,7 +67,7 @@ static void test_load_mixed_folder(void) {
     char err[512] = "";
     FILE *warn = fopen("tmp_emotes_warn.txt", "w+");
     CHECK(warn != NULL);
-    CHECK_INT_EQ(emotes_load_dir(DIR, 0.5, &set, warn, err, sizeof(err)), 0);
+    CHECK_INT_EQ(emotes_load_dir(DIR, 0.5, NULL, &set, warn, err, sizeof(err)), 0);
     CHECK_INT_EQ(set.count, 2);
     if (set.count == 2) {
         const Emote *a = &set.items[0];
@@ -105,7 +108,7 @@ static void test_load_mixed_folder(void) {
     emotes_free(&set);
 
     /* A lower threshold makes the 127 pixel visible. */
-    CHECK_INT_EQ(emotes_load_dir(DIR, 0.1, &set, NULL, err, sizeof(err)), 0);
+    CHECK_INT_EQ(emotes_load_dir(DIR, 0.1, NULL, &set, NULL, err, sizeof(err)), 0);
     if (set.count >= 1) {
         CHECK_INT_EQ(set.items[0].box.x1, 4);
         CHECK_INT_EQ(set.items[0].box.y1, 3);
@@ -118,7 +121,7 @@ static void test_missing_folder(void) {
     cleanup();
     EmoteSet set;
     char err[512] = "";
-    CHECK(emotes_load_dir("tmp_does_not_exist_dir", 0.5, &set, NULL, err, sizeof(err)) != 0);
+    CHECK(emotes_load_dir("tmp_does_not_exist_dir", 0.5, NULL, &set, NULL, err, sizeof(err)) != 0);
     CHECK(strstr(err, "tmp_does_not_exist_dir") != NULL);
     CHECK(strstr(err, "does not exist") != NULL);
 }
@@ -128,7 +131,7 @@ static void test_empty_folder(void) {
     CHECK_INT_EQ(fs_mkdir(EMPTY_DIR), 0);
     EmoteSet set;
     char err[512] = "";
-    CHECK(emotes_load_dir(EMPTY_DIR, 0.5, &set, NULL, err, sizeof(err)) != 0);
+    CHECK(emotes_load_dir(EMPTY_DIR, 0.5, NULL, &set, NULL, err, sizeof(err)) != 0);
     CHECK(strstr(err, "no .png or .avif files") != NULL);
     cleanup();
 }
@@ -140,7 +143,7 @@ static void test_nothing_loadable(void) {
     CHECK_INT_EQ(fs_write_text(DIR "/d_bad.png", "nope"), 0);
     EmoteSet set;
     char err[512] = "";
-    CHECK(emotes_load_dir(DIR, 0.5, &set, NULL, err, sizeof(err)) != 0);
+    CHECK(emotes_load_dir(DIR, 0.5, NULL, &set, NULL, err, sizeof(err)) != 0);
     CHECK(strstr(err, "none of the 2 .png or .avif files") != NULL);
     cleanup();
 }
@@ -152,6 +155,7 @@ static char *read_warnings(FILE *warn, char *buf, size_t len) {
     return buf;
 }
 
+#ifdef EMOTE_HAVE_LIBAVIF
 static void write_avif_folder(void) {
     CHECK_INT_EQ(fs_mkdir(DIR), 0);
     CHECK_INT_EQ(fs_write(DIR "/a_partial.png", PNG_PARTIAL, sizeof(PNG_PARTIAL)), 0);
@@ -163,6 +167,8 @@ static void write_avif_folder(void) {
     CHECK_INT_EQ(fs_write(DIR "/k_clear_anim.avif", AVIF_ANIM_CLEAR, sizeof(AVIF_ANIM_CLEAR)), 0);
     CHECK_INT_EQ(fs_write_text(DIR "/l_bad.avif", "this is not an avif"), 0);
 }
+
+#endif
 
 /* Same alpha as PNG_PARTIAL, whatever the format or depth. */
 static void check_partial_alpha(const Emote *e) {
@@ -181,6 +187,7 @@ static void check_partial_alpha(const Emote *e) {
     CHECK_INT_EQ(e->box.y1, 2);
 }
 
+#ifdef EMOTE_HAVE_LIBAVIF
 static void test_load_avif(void) {
     cleanup();
     write_avif_folder();
@@ -189,7 +196,7 @@ static void test_load_avif(void) {
     char err[512] = "";
     FILE *warn = fopen("tmp_emotes_warn.txt", "w+");
     CHECK(warn != NULL);
-    CHECK_INT_EQ(emotes_load_dir(DIR, 0.5, &set, warn, err, sizeof(err)), 0);
+    CHECK_INT_EQ(emotes_load_dir(DIR, 0.5, NULL, &set, warn, err, sizeof(err)), 0);
     /* Kept, in sorted order: the PNG, the static, 10-bit, animated and opaque
      * AVIFs. Skipped: the transparent static and animated AVIFs, the corrupt one. */
     CHECK_INT_EQ(set.count, 5);
@@ -273,7 +280,7 @@ static void test_load_avif_with_inter_frames(void) {
     CHECK_INT_EQ(fs_write(DIR "/m_motion.avif", AVIF_MOTION, sizeof(AVIF_MOTION)), 0);
     EmoteSet set;
     char err[512] = "";
-    CHECK_INT_EQ(emotes_load_dir(DIR, 0.5, &set, NULL, err, sizeof(err)), 0);
+    CHECK_INT_EQ(emotes_load_dir(DIR, 0.5, NULL, &set, NULL, err, sizeof(err)), 0);
     CHECK_INT_EQ(set.count, 1);
     if (set.count == 1) {
         const Emote *e = &set.items[0];
@@ -303,18 +310,137 @@ static void test_nothing_loadable_avif(void) {
     CHECK_INT_EQ(fs_write_text(DIR "/l_bad.avif", "nope"), 0);
     EmoteSet set;
     char err[512] = "";
-    CHECK(emotes_load_dir(DIR, 0.5, &set, NULL, err, sizeof(err)) != 0);
+    CHECK(emotes_load_dir(DIR, 0.5, NULL, &set, NULL, err, sizeof(err)) != 0);
     CHECK(strstr(err, "none of the 3 .png or .avif files") != NULL);
     cleanup();
 }
+
+#endif /* EMOTE_HAVE_LIBAVIF */
+
+/* A stand-in for the web page's decoder, by file name: "anim" gives 3 frames
+ * of 4x3 (frame 0: (1,1)-(2,1) at 255; frame 1: (0,0)-(1,0); frame 2 empty)
+ * with durations 0.1, 0.25 and 0.001 s; "clear" gives 2 transparent frames;
+ * "fail" fails with a reason; "empty" reports a 0x0 image. */
+static int fake_calls;
+static int fake_decoder(const char *path, int *w, int *h, int *frames, uint8_t **alpha,
+                        double **durations, char *why, size_t whylen) {
+    fake_calls++;
+    if (strstr(path, "fail") != NULL) {
+        snprintf(why, whylen, "the browser said no");
+        return -1;
+    }
+    int n = strstr(path, "anim") != NULL ? 3 : 2;
+    *w = strstr(path, "empty") != NULL ? 0 : 4;
+    *h = 3;
+    *frames = n;
+    *alpha = (uint8_t *)calloc((size_t)(12 * n), 1);
+    *durations = (double *)calloc((size_t)n, sizeof(double));
+    if (strstr(path, "anim") != NULL) {
+        (*alpha)[1 * 4 + 1] = 255;
+        (*alpha)[1 * 4 + 2] = 200;
+        (*alpha)[12 + 0] = 255;
+        (*alpha)[12 + 1] = 128;
+        (*durations)[0] = 0.100;
+        (*durations)[1] = 0.250;
+        (*durations)[2] = 0.001;
+    }
+    return 0;
+}
+
+static void test_external_avif_decoder(void) {
+    cleanup();
+    CHECK_INT_EQ(fs_mkdir(DIR), 0);
+    CHECK_INT_EQ(fs_write(DIR "/a_partial.png", PNG_PARTIAL, sizeof(PNG_PARTIAL)), 0);
+    /* The decoder works by name: the files' contents don't matter. */
+    CHECK_INT_EQ(fs_write_text(DIR "/h_anim.avif", "x"), 0);
+    CHECK_INT_EQ(fs_write_text(DIR "/j_clear.avif", "x"), 0);
+    CHECK_INT_EQ(fs_write_text(DIR "/l_fail.avif", "x"), 0);
+    CHECK_INT_EQ(fs_write_text(DIR "/m_empty.avif", "x"), 0);
+
+    EmoteSet set;
+    char err[512] = "";
+    FILE *warn = fopen("tmp_emotes_warn.txt", "w+");
+    CHECK(warn != NULL);
+    fake_calls = 0;
+    CHECK_INT_EQ(emotes_load_dir(DIR, 0.5, fake_decoder, &set, warn, err, sizeof(err)), 0);
+    CHECK_INT_EQ(fake_calls, 4); /* AVIFs only; the PNG is decoded as before */
+    CHECK_INT_EQ(set.count, 2);
+    if (set.count == 2) {
+        CHECK(strstr(set.items[0].path, "a_partial.png") != NULL);
+        check_partial_alpha(&set.items[0]);
+
+        const Emote *an = &set.items[1];
+        CHECK(strstr(an->path, "h_anim.avif") != NULL);
+        CHECK_INT_EQ(an->frame_count, 3);
+        CHECK_INT_EQ(an->w, 4);
+        CHECK_INT_EQ(an->h, 3);
+        if (an->frame_count == 3) {
+            CHECK_NEAR(an->durations[0], 0.100, 1e-9);
+            CHECK_NEAR(an->durations[1], 0.250, 1e-9);
+            CHECK_NEAR(an->durations[2], 0.001, 1e-9); /* raw: app.c applies the minimum */
+            CHECK_INT_EQ(emote_frame_alpha(an, 1)[0], 255);
+        }
+        /* Union of [1,3)x[1,2) and [0,2)x[0,1), as for a libavif AVIF. */
+        CHECK_INT_EQ(an->box.x0, 0);
+        CHECK_INT_EQ(an->box.y0, 0);
+        CHECK_INT_EQ(an->box.x1, 3);
+        CHECK_INT_EQ(an->box.y1, 2);
+    }
+    if (warn != NULL) {
+        char buf[4096];
+        read_warnings(warn, buf, sizeof(buf));
+        CHECK(strstr(buf, "warning: skipping '" DIR "/j_clear.avif': no pixel in any of its 2 "
+                          "frames has alpha >= 0.5 (every frame is transparent)\n") != NULL);
+        CHECK(strstr(buf, "warning: skipping '" DIR "/l_fail.avif': the browser said no\n") !=
+              NULL);
+        CHECK(strstr(buf, "warning: skipping '" DIR "/m_empty.avif': the image is empty\n") !=
+              NULL);
+        CHECK(strstr(buf, "h_anim.avif") == NULL);
+        fclose(warn);
+        remove("tmp_emotes_warn.txt");
+    }
+    emotes_free(&set);
+    cleanup();
+}
+
+#ifndef EMOTE_HAVE_LIBAVIF
+/* Without libavif and without a decoder, an AVIF is skipped; PNGs still load. */
+static void test_no_avif_decoder(void) {
+    cleanup();
+    CHECK_INT_EQ(fs_mkdir(DIR), 0);
+    CHECK_INT_EQ(fs_write(DIR "/a_partial.png", PNG_PARTIAL, sizeof(PNG_PARTIAL)), 0);
+    CHECK_INT_EQ(fs_write_text(DIR "/h_anim.avif", "x"), 0);
+    EmoteSet set;
+    char err[512] = "";
+    FILE *warn = fopen("tmp_emotes_warn.txt", "w+");
+    CHECK(warn != NULL);
+    CHECK_INT_EQ(emotes_load_dir(DIR, 0.5, NULL, &set, warn, err, sizeof(err)), 0);
+    CHECK_INT_EQ(set.count, 1);
+    if (warn != NULL) {
+        char buf[4096];
+        read_warnings(warn, buf, sizeof(buf));
+        CHECK(strstr(buf, "warning: skipping '" DIR "/h_anim.avif': AVIF decoding is not "
+                          "available in this build\n") != NULL);
+        fclose(warn);
+        remove("tmp_emotes_warn.txt");
+    }
+    emotes_free(&set);
+    cleanup();
+}
+#endif
 
 int main(void) {
     RUN(test_load_mixed_folder);
     RUN(test_missing_folder);
     RUN(test_empty_folder);
     RUN(test_nothing_loadable);
+#ifdef EMOTE_HAVE_LIBAVIF
     RUN(test_load_avif);
     RUN(test_load_avif_with_inter_frames);
     RUN(test_nothing_loadable_avif);
+#else
+    RUN(test_no_avif_decoder);
+#endif
+    RUN(test_external_avif_decoder);
     return TEST_EXIT();
 }

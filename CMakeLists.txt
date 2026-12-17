@@ -16,15 +16,17 @@ option(EMOTE_WERROR "Treat compiler warnings as errors (on in CI)" OFF)
 
 include(FetchContent)
 
-# AVIF decoding, on the desktop and the web alike: libavif with libaom as the
-# AV1 decoder, decode-only, static, built from pinned release archives without
-# our warning flags. libaom is declared here first, so libavif's
-# AVIF_CODEC_AOM=LOCAL module (which declares the same name, `libaom`, by git
-# tag) builds this hash-checked archive instead. libavif's module also undoes
+# AVIF decoding on the desktop: libavif with libaom as the AV1 decoder,
+# decode-only, static, built from pinned release archives without our warning
+# flags. The web build decodes AVIFs with the browser (ImageDecoder in
+# web/shell.html) and fetches neither. libaom is declared here first, so
+# libavif's AVIF_CODEC_AOM=LOCAL module (which declares the same name, `libaom`,
+# by git tag) builds this hash-checked archive instead. libavif's module also undoes
 # libaom's changes to the global CMAKE_C_FLAGS_<CONFIG>.
 # libaom: generic C target (no assembly, so no NASM; no C++ sources), single
 # threaded. Its build needs Perl, and its project() looks for a C++ compiler,
 # but nothing is compiled as C++. EXCLUDE_FROM_ALL: only what we link is built.
+if(NOT EMSCRIPTEN)
 FetchContent_Declare(
   libaom
   URL https://storage.googleapis.com/aom-releases/libaom-3.15.3.tar.gz
@@ -56,6 +58,7 @@ FetchContent_Declare(
   EXCLUDE_FROM_ALL
 )
 FetchContent_MakeAvailable(libavif)
+endif()
 
 # Web build (emcmake cmake ...): WebGL2 through Emscripten's html5.h, so no
 # GLFW and no glad.
@@ -81,11 +84,11 @@ endif()
 add_library(stb_image STATIC src/stb_image_impl.c)
 target_include_directories(stb_image PUBLIC third_party/stb)
 
-# Web build: libaom's AV1 decoder recurses through block partitions and keeps
-# sizeable buffers on the stack. Emscripten's default 64 KB stack overflows on
-# real animated AVIFs (inter frames) and corrupts memory, so use 1 MB: the
-# default main-thread stack on Windows, where the desktop build decodes the
-# same files. Also used by the tests, so they decode under the same limit.
+# Web build: a 1 MB stack instead of Emscripten's 64 KB default. It was added
+# for libaom's AV1 decoder, which overflowed 64 KB on real animated AVIFs and
+# silently corrupted memory; the web build no longer links libaom, but the
+# headroom is kept (1 MB is the default main-thread stack on Windows). Also
+# used by the tests, with STACK_OVERFLOW_CHECK=2 so an overflow aborts.
 set(EMOTE_WEB_STACK_SIZE "-sSTACK_SIZE=1MB")
 
 # --- Our code ---------------------------------------------------------------
@@ -112,7 +115,13 @@ add_library(emote_core STATIC
   src/rng.c
 )
 target_include_directories(emote_core PUBLIC src)
-target_link_libraries(emote_core PUBLIC stb_image avif)
+target_link_libraries(emote_core PUBLIC stb_image)
+if(NOT EMSCRIPTEN)
+  target_link_libraries(emote_core PUBLIC avif)
+  # emotes.c decodes AVIFs itself only where libavif is linked; the tests
+  # use it too.
+  target_compile_definitions(emote_core PUBLIC EMOTE_HAVE_LIBAVIF)
+endif()
 if(NOT MSVC)
   target_link_libraries(emote_core PUBLIC m)
 endif()
@@ -135,7 +144,7 @@ else()
     -sALLOW_MEMORY_GROWTH=1
     ${EMOTE_WEB_STACK_SIZE}
     -sENVIRONMENT=web
-    "-sEXPORTED_FUNCTIONS=_main,_emote_web_resize"
+    "-sEXPORTED_FUNCTIONS=_main,_emote_web_resize,_emote_web_start,_malloc,_free"
     --shell-file ${EMOTE_SHELL}
   )
 

@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    if (emotes_load_dir(app.cfg.assets_dir, app.cfg.alpha_threshold, &app.emotes, stderr, err,
+    if (emotes_load_dir(app.cfg.assets_dir, app.cfg.alpha_threshold, NULL, &app.emotes, stderr, err,
                         sizeof(err)) != 0) {
         fprintf(stderr, PROG ": error: %s\n", err);
         return 1;
